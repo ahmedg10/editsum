@@ -43,7 +43,8 @@ the source intact. Each export writes a new MP4 in the project's `Final Edits/`.
 `--rev` on `import`, `edit` and `export`. A stale request exits with code 3:
 read the project again before retrying. Saves replace the file atomically.
 Use `list` to find projects, `select Demo` to switch and `watch Demo` to follow
-changes. `history Demo` lists earlier revisions. To restore revision 1 as
+changes. Ctrl+C ends `watch` normally; other interrupted commands exit with
+code 130. `history Demo` lists earlier revisions. To restore revision 1 as
 revision 3, run `./video-edit edit Demo restore '{"revision":1}' --rev 2`.
 
 `import Demo PATH` copies a source into the library. Use `add` to reuse it,

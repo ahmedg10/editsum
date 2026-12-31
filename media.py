@@ -8,6 +8,8 @@ from PIL import Image, ImageDraw, ImageFont
 
 FF = [imageio_ffmpeg.get_ffmpeg_exe(), "-nostdin", "-hide_banner", "-nostats", "-n"]
 FPS = 30
+# Match audio_range's time origin even when the first picture arrives after the sound.
+FPS_FILTER = f"fps={FPS}:start_time=0"
 SAMPLES = 48000 // FPS
 IMAGES = {".jpg", ".jpeg", ".png", ".webp"}
 MEDIA = {".mp4", ".m4v", ".mov", ".mkv", ".webm", ".wav", ".mp3", ".m4a",
@@ -31,7 +33,7 @@ def run(args, data=None, info=False):
 def inspect(path):
     # Count frames after the same 30 fps conversion used for trimming variable-rate footage.
     progress, log = run(["-xerror"] + source(path) + [
-        "-map", "0:V:0?", "-map", "0:a:0?", "-vf", f"fps={FPS}", "-ar", "48000",
+        "-map", "0:V:0?", "-map", "0:a:0?", "-vf", FPS_FILTER, "-ar", "48000",
         "-ac", "2", "-progress", "pipe:1", "-f", "null", "-"], info=True)
     stats = dict(line.split("=", 1) for line in progress.decode().splitlines() if "=" in line)
     video = "frame" in stats
@@ -115,7 +117,7 @@ def render(folder, project, dest, solo=None):
         start, end, at = clip["inFrame"], clip["outFrame"], clip["startFrame"]
         args += ["-threads", "2"] + source(folder / cut["file"])
         if i < len(video):
-            filters.append(f"[{i}:V:0]fps={FPS},trim=start_frame={start}:end_frame={end},"
+            filters.append(f"[{i}:V:0]{FPS_FILTER},trim=start_frame={start}:end_frame={end},"
                            f"setpts=PTS-STARTPTS,scale={w}:{h}:force_original_aspect_ratio=decrease:"
                            f"force_divisible_by=2,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p[v{i}]")
             pictures.append(f"[v{i}]")

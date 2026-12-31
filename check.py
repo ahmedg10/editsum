@@ -1,7 +1,9 @@
 import concurrent.futures
+import errno
 import json
 import math
 import os
+import runpy
 import shutil
 import site
 import subprocess
@@ -9,9 +11,21 @@ import sys
 import tempfile
 from array import array
 from pathlib import Path
+from unittest.mock import patch
 
 import media
 import projects as p
+
+
+def audio(path):
+    data, _ = media.run(media.source(path) + ["-vn", "-ar", "48000", "-ac", "1", "-f", "s16le", "-"])
+    return array("h", data)
+
+
+def red_channel(path):
+    pixels, _ = media.run(media.source(path) + ["-vf", "scale=1:1", "-pix_fmt", "rgb24",
+                                               "-fps_mode:v", "passthrough", "-an", "-f", "rawvideo", "-"])
+    return pixels[::3]
 
 
 def level(samples, start, end):
@@ -38,6 +52,14 @@ def main(home):
     name = "New project"
     doc = json.loads(run("new", name, "--shape", "classic"))
     assert run("list").splitlines() == [name] and json.loads(run("show")) == doc
+    with patch.object(sys, "argv", [str(cli), "export", name, "--rev", "0"]), \
+            patch.object(p, "export", side_effect=KeyboardInterrupt):
+        try:
+            runpy.run_path(str(cli), run_name="__main__")
+        except SystemExit as exc:
+            assert exc.code == 130
+        else:
+            raise AssertionError("Interrupted export reported success")
     finals = root/name/"Final Edits"
     assert finals.is_dir()
     finals.rmdir()  # Existing projects predate the export folder.
@@ -55,10 +77,27 @@ def main(home):
 
     tone, video = root/"music.wav", root/"blue.mp4"
     media.run(["-f","lavfi","-i","sine=frequency=330:duration=2",str(tone)])
-    media.run(["-f","lavfi","-i","color=blue:s=320x480:r=24:d=1","-i",str(tone),
-               "-shortest","-c:v","libx264","-c:a","aac",str(video)])
+    with patch.object(p, "atomic", side_effect=OSError(errno.ENOSPC, "Disk full")):
+        try:
+            add(tone)
+        except OSError as exc:
+            assert exc.errno == errno.ENOSPC
+        else:
+            raise AssertionError("Failed import reported success")
+    assert p.load(name) == doc and not any((root/name/"assets").glob("*/*"))
+
+    # Video starts a third of a second late. The white flash and tone both start at 0.5 s.
+    media.run(["-itsoffset", "0.333333", "-f", "lavfi", "-i",
+               "color=blue:s=320x480:r=24,trim=end_frame=16,drawbox=color=white:t=fill:enable='gte(n,4)'",
+               "-f", "lavfi", "-i", "sine=frequency=330:duration=0.5,adelay=500:all=1",
+               "-fps_mode:v", "passthrough", "-c:v", "libx264", "-c:a", "aac", str(video)])
     v = add(video)
-    assert doc["cuts"][0]["hasAudio"]
+    assert doc["cuts"][0]["hasAudio"] and p.duration(doc) == 30
+    sync = root/"sync.mp4"
+    media.render(root/name, doc, sync)
+    red, samples = red_channel(sync), audio(sync)
+    assert red[14] < 20 and red[15] > 200
+    assert level(samples, .45, .49) < 5 and level(samples, .51, .55) > 1000
     # A reader holding the previous file must still see the complete old revision.
     with (root/name/"project.v2").open("rb") as snapshot:
         previous = doc
@@ -102,14 +141,11 @@ def main(home):
             raise AssertionError("Invalid volume accepted")
     movie = root/name/p.export(name, doc["revision"])
     assert movie.parent == finals and media.inspect(movie)["frames"] == 57
-    pixels, _ = media.run(media.source(movie) + ["-vf", "scale=1:1", "-pix_fmt", "rgb24",
-                                                "-an", "-f", "rawvideo", "-"])
     # The pale title ends on frame 26; the blue clip starts on frame 27.
-    assert pixels[26*3] > 200 and pixels[27*3] < 20
+    red = red_channel(movie)
+    assert red[26] > 200 and red[27] < 20
     another = root/name/p.export(name, doc["revision"])
     assert another.parent == finals and another != movie and movie.is_file()
-    def audio(path):
-        return array("h", media.run(media.source(path)+["-vn","-ar","48000","-ac","1","-f","s16le","-"])[0])
     samples = audio(movie)
     assert level(samples, .04, .25) < 5 and level(samples, 1.60, 1.83) < 5
     ratio = level(samples, .4, 1.4)/level(audio(tone), .4, 1.4)
@@ -124,6 +160,10 @@ def main(home):
         assert saved["lastEdit"]["actor"] == "Editor" and p.find(saved, a)[2]["volume"] == .65
         final = next(finals.glob(f'edit-r{saved["revision"]}-*.mp4'))
         assert media.inspect(final)["frames"] == 50 and media.inspect(movie)["frames"] == 57
+    if (root/name.lower()).is_dir():
+        run("new", "Alpha")
+        run("select", name.lower())
+        assert json.loads(run("show"))["name"] == name
 
 
 if __name__ == "__main__":

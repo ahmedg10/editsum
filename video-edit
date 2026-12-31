@@ -60,8 +60,10 @@ def main():
         print("\n".join(p.names()))
         return
     if cmd == "watch":
-        watch(args.name)
-        return
+        try:
+            return watch(args.name)
+        except KeyboardInterrupt:
+            return
     name = p.latest() if cmd is None or args.name is None else args.name
     if cmd in ("select", "open", None):
         if name:
@@ -93,7 +95,7 @@ if __name__ == "__main__":
     try:
         main()
     except KeyboardInterrupt:
-        sys.exit(0)
+        sys.exit(130)
     except p.Conflict as exc:
         print("Conflict: " + str(exc), file=sys.stderr)
         sys.exit(3)

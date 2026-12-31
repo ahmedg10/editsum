@@ -84,6 +84,11 @@ def latest():
 
 
 def remember(name):
+    projects = names()
+    if name not in projects:
+        path = folder(name)
+        name = next((n for n in projects if path.samefile(ROOT / n)), None)
+        require(name, "Project not found.")
     atomic(ROOT / ".latest", name.encode())
 
 
@@ -260,7 +265,7 @@ def make_asset(base, doc, action, data, stream, tmp):
                     filename, output = filename[:-4] + ".wav", tmp / "clip.wav"
                     media.run(media.source(raw) + ["-vn", "-ar", "48000", str(output)])
                 else:
-                    media.run(media.source(raw) + ["-vf", "fps=30,pad=ceil(iw/2)*2:ceil(ih/2)*2",
+                    media.run(media.source(raw) + ["-vf", f"{media.FPS_FILTER},pad=ceil(iw/2)*2:ceil(ih/2)*2",
                               "-pix_fmt", "yuv420p", "-c:v", "libx264", "-crf", "16",
                               "-c:a", "aac", "-ar", "48000", str(output)])
                 cut.update(original=original, **media.inspect(output))
@@ -314,12 +319,21 @@ def edit(name, rev, actor, action, data, stream=None):
             check(current, rev)
             doc.update(revision=rev+1, lastEdit=dict(actor=actor, summary=summary,
                        time=datetime.now(timezone.utc).isoformat(), clip=selected))
-            for src, dst in files:
-                os.link(src, dst)
-            validate(base, doc)
-            local(base, ".history").mkdir(exist_ok=True, mode=0o700)
-            atomic(local(base, f".history/{rev}.json"), encode(current))
-            atomic(base / "project.v2", encode(doc))
+            saved = False
+            try:
+                for src, dst in files:
+                    os.link(src, dst)
+                validate(base, doc)
+                local(base, ".history").mkdir(exist_ok=True, mode=0o700)
+                atomic(local(base, f".history/{rev}.json"), encode(current))
+                atomic(base / "project.v2", encode(doc))
+                saved = True
+            finally:
+                # An interrupt just after replacement must not remove the new revision's assets.
+                if not saved and files and load(name)["revision"] == rev:
+                    for src, dst in files:
+                        if dst.exists() and dst.samefile(src):
+                            dst.unlink()
     return doc
 
 
