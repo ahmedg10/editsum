@@ -268,12 +268,12 @@ struct Monitor: View {
                 Text(clock(editor.frame)).monospacedDigit().frame(width: 80)
                 Spacer()
                 Button("Start", systemImage: "backward.end.fill") { editor.seek(0) }
-                Button("Previous frame", systemImage: "backward.frame.fill") { editor.seek(editor.frame - 1) }
+                Button("Previous frame", systemImage: "backward.frame.fill") { editor.step(-1) }
                     .help("Previous frame (←) or second (⇧←)")
                 Button(editor.playing ? "Pause" : "Play", systemImage: editor.playing ? "pause.fill" : "play.fill") {
                     editor.toggle()
                 }.font(.title2).help("Play or pause (Space)")
-                Button("Next frame", systemImage: "forward.frame.fill") { editor.seek(editor.frame + 1) }
+                Button("Next frame", systemImage: "forward.frame.fill") { editor.step(1) }
                     .help("Next frame (→) or second (⇧→)")
                 Spacer()
                 Text(clock(project.sequence.length)).monospacedDigit().foregroundStyle(.secondary).frame(width: 80)

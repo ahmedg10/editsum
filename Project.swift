@@ -351,8 +351,13 @@ final class Editor {
     }
 
     private var playbackFrame: Int {
-        let position = player.currentTime().convertScale(30, method: .roundTowardZero)
-        return position.isNumeric ? max(0, Int(position.value)) : frame
+        let position = player.currentTime()
+        guard position.isNumeric else { return frame }
+        // Audio may stop partway through the last 30 fps frame counted by the CLI.
+        if let item = player.currentItem, item.duration.isNumeric, position >= item.duration {
+            return project?.sequence.length ?? frame
+        }
+        return max(0, Int(position.convertScale(30, method: .roundTowardZero).value))
     }
 
     func tick() {
@@ -375,11 +380,17 @@ final class Editor {
         player.seek(to: time(frame), toleranceBefore: .zero, toleranceAfter: .zero)
     }
 
+    func step(_ offset: Int) {
+        if playing {
+            player.pause()
+            playing = false
+            frame = playbackFrame
+        }
+        seek(frame + offset)
+    }
+
     func pause() {
-        guard playing else { return }
-        player.pause()
-        playing = false
-        seek(playbackFrame)
+        if playing { step(0) }
     }
 
     func toggle() {
@@ -416,8 +427,8 @@ final class Editor {
               event.modifierFlags.isDisjoint(with: [.command, .control, .option]) else { return false }
         let shift = event.modifierFlags.contains(.shift)
         if event.specialKey == .leftArrow || event.specialKey == .rightArrow {
-            let step = shift ? 30 : 1
-            seek(frame + (event.specialKey == .leftArrow ? -step : step))
+            let distance = shift ? 30 : 1
+            step(event.specialKey == .leftArrow ? -distance : distance)
             return true
         }
         guard !shift, !event.isARepeat else { return false }

@@ -32,6 +32,17 @@ struct Check {
         precondition(abs(gain - expected) < 0.001)
     }
 
+    static func shortSound() throws -> URL {
+        let source = try AVAudioFile(forReading: library.appending(path: "music.wav"))
+        let frames = AVAudioFrameCount(source.processingFormat.sampleRate * 0.42)
+        guard let samples = AVAudioPCMBuffer(pcmFormat: source.processingFormat, frameCapacity: frames)
+        else { throw Problem("Cannot create the audio fixture.") }
+        try source.read(into: samples, frameCount: frames)
+        let url = library.appending(path: "short.wav")
+        try AVAudioFile(forWriting: url, settings: source.fileFormat.settings).write(from: samples)
+        return url
+    }
+
     @MainActor static func main() async throws {
         guard CommandLine.arguments.count == 4 else { throw Problem("Run this check through check.py.") }
         let editor = Editor()
@@ -58,6 +69,15 @@ struct Check {
             }
             throw Problem("Expected an edit to be rejected: \(reason)")
         }
+        func playbackTime(after seconds: Double) async throws -> Double {
+            for _ in 0..<250 {
+                let value = editor.player.currentTime().seconds
+                if let item = editor.player.currentItem, editor.player.rate > 0,
+                   value >= seconds, value < item.duration.seconds { return value }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            throw Problem("Playback did not advance past \(seconds) seconds.")
+        }
         editor.refresh()
         guard let before = editor.project else { throw Problem(editor.syncProblem ?? "Missing project") }
         let id = CommandLine.arguments[2]
@@ -70,18 +90,18 @@ struct Check {
         try await checkPicture(preview.item, at: before.sequence.clips[2].startFrame)
         editor.player.isMuted = true
         precondition(press(" "))
-        for _ in 0..<100 where editor.player.currentTime().seconds < 0.15 {
-            try await Task.sleep(for: .milliseconds(50))
-        }
-        let played = editor.player.currentTime().seconds
-        precondition(played >= 0.15 && editor.player.rate > 0 && editor.frame == 0)
+        let played = try await playbackTime(after: 0.15)
+        precondition(editor.frame == 0)
         precondition(press(" ") && !editor.playing && editor.frame >= Int(played * 30))
         let paused = time(editor.frame).seconds
         for _ in 0..<100 where abs(editor.player.currentTime().seconds - paused) > 0.002 {
             try await Task.sleep(for: .milliseconds(20))
         }
         precondition(abs(editor.player.currentTime().seconds - paused) <= 0.002)
-        print("Pausing between timer ticks synchronized the playhead and picture.")
+        precondition(press(" "))
+        let resumed = try await playbackTime(after: paused + 0.10)
+        precondition(press("\u{F703}") && !editor.playing && editor.frame >= Int(resumed * 30) + 1)
+        print("Pausing and stepping between timer ticks used the current picture.")
         editor.seek(0)
         precondition(press(" "))
         editor.adjusting = true
@@ -115,6 +135,7 @@ struct Check {
         try checkGain(loaded, id: id, expected: 0.65)
         print("A gain change during loading kept the same build and installed the latest mix.")
 
+        editor.seek(0)
         precondition(press("\u{F703}", .shift) && !editor.playing && editor.frame == 30)
         precondition(press("\u{F702}") && editor.frame == 29)
         editor.selection = saved.sequence.clips[1].id
@@ -170,6 +191,22 @@ struct Check {
         try await waitForEdit()
         let imported = try JSONDecoder().decode(Project.self, from: await command(["show"]))
         precondition(imported.name == name && imported.cuts.first?.frames == 30 && imported.revision == 1)
+        editor.run(["import", name, try shortSound().path, "--rev", "1", "--actor", "Editor"], "Importing")
+        try await waitForEdit()
+        guard let sound = editor.project?.cuts.last, sound.audioOnly else { throw Problem("Missing short sound") }
+        editor.edit("add", ["source": sound.id])
+        try await waitForEdit()
+        precondition(editor.project?.sequence.length == 13 && press(" "))
+        _ = try await playbackTime(after: 0.05)
+        for _ in 0..<250 where editor.playing {
+            try await Task.sleep(for: .milliseconds(20))
+            editor.tick()
+        }
+        precondition(!editor.playing && editor.frame == 13 && press(" "))
+        _ = try await playbackTime(after: 0.05)
+        editor.pause()
+        print("Replayed a 0.42-second audio-only timeline ending between frame boundaries.")
+
         // Process decomposes accented arguments on macOS. Cover the CLI's precomposed spelling too.
         precondition(["Été", "Zebra", "mix"].sorted(by: Project.namePrecedes) == ["mix", "Zebra", "Été"])
         _ = try await command(["new", "Été"])
