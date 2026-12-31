@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Editsum | Local editing guide</title>
+<style>
+:root {
+  color-scheme: light;
+  --cp-bg: #f7f4ef;
+  --cp-surface: #ffffff;
+  --cp-surface-soft: #f5f5f5;
+  --cp-border: #dedede;
+  --cp-border-strong: #919191;
+  --cp-text: #242424;
+  --cp-text-muted: #5c5c5c;
+  --cp-accent: #b11f4b;
+  --cp-accent-hover: #9a1a41;
+  --cp-accent-soft: rgba(177, 31, 75, 0.08);
+  --cp-accent-fg: #ffffff;
+}
+@media(prefers-color-scheme:dark) {
+:root {
+  color-scheme: dark;
+  --cp-bg: #3d3b3a;
+  --cp-surface: #292929;
+  --cp-surface-soft: #2e2e2e;
+  --cp-border: #474747;
+  --cp-border-strong: #5f5f5f;
+  --cp-text: #dedede;
+  --cp-text-muted: #b0b0b0;
+  --cp-accent: #fd8ea1;
+  --cp-accent-hover: #fb7b91;
+  --cp-accent-soft: rgba(253, 142, 161, 0.14);
+  --cp-accent-fg: #1a1a1a;
+}
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--cp-bg);color:var(--cp-text);font:16px/1.5 system-ui,sans-serif}
+header,main{width:min(1090px,92%);margin:auto}
+header,.brand,nav,.actions,.spread{display:flex;align-items:center;gap:16px;flex-wrap:wrap}
+header,.spread{justify-content:space-between}
+header{padding:20px 0;border-bottom:1px solid var(--cp-border)}
+.brand{font-weight:680;font-size:21px;gap:10px}
+svg{fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;width:28px;height:28px}
+.brand svg,a,nav [aria-current]{color:var(--cp-accent)}
+nav{gap:20px;font-size:15px;font-weight:600}
+nav a{text-decoration:none;color:var(--cp-text-muted);padding:4px 0}
+nav [aria-current]{text-decoration:underline;text-underline-offset:7px;text-decoration-thickness:2px}
+main{padding:clamp(24px,5vh,52px) 0 56px}
+h1,h2,h3,p{margin:0;overflow-wrap:anywhere} h1{font-size:clamp(29px,4vw,46px);line-height:1.14;text-wrap:balance}
+h2{font-size:25px;line-height:1.2}h3{font-size:18px;line-height:1.35}p{color:var(--cp-text-muted);text-wrap:pretty}
+strong{color:var(--cp-text)} .intro{margin:10px 0 28px;font-size:17px}
+.grid{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(280px,1fr);gap:clamp(22px,4vw,52px);align-items:center}
+.map{background:var(--cp-surface);padding:32px 20px;border-radius:8px;text-align:center}
+button,input,a,summary{font:inherit;touch-action:manipulation;cursor:pointer;outline-offset:4px}
+button{border:0;font-weight:600;user-select:none;color:var(--cp-text);background:var(--cp-surface-soft);padding:12px 16px;border-radius:6px}
+button:active{transform:scale(.98)}
+.nodes{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.map button{background:none;font-size:17px}
+.map button svg{display:block;margin:0 auto 7px}
+.map small{font-size:14px;display:block;font-weight:400;margin-top:4px;color:var(--cp-text-muted)}
+.map [aria-pressed=true],.primary{background:var(--cp-accent);color:var(--cp-accent-fg)}
+.map [aria-pressed=true] small{color:inherit}
+.wire{width:100%;height:40px;display:block;color:var(--cp-border-strong);stroke-width:1.4}
+.wire path{vector-effect:non-scaling-stroke}
+.middle{width:75%}
+aside p{margin-top:12px}
+aside h3{margin-top:24px}
+.foot{margin-top:24px;font-size:14px}
+details{padding:14px 0}details+details{border-top:1px solid var(--cp-border)}
+summary{font-weight:650;font-size:18px}details p{max-width:78ch;margin:8px 0}
+.row{display:grid;grid-template-columns:minmax(135px,1fr) minmax(0,3fr);gap:24px;padding:17px 0}
+.row+.row{border-top:1px solid var(--cp-border)}
+.row p+p{margin-top:8px}
+.actions{gap:8px;margin-top:20px}
+.demo{background:var(--cp-surface);border-radius:8px;padding:clamp(16px,3vw,28px)}
+.demo input{width:100%;accent-color:var(--cp-accent);margin:18px 0 12px}
+.demo output{font-size:25px;font-weight:650;font-variant-numeric:tabular-nums}
+.demo p{margin-top:12px}
+#report{min-height:72px}
+code,pre{font:14px/1.6 ui-monospace,monospace;overflow-wrap:anywhere;white-space:pre-wrap}
+pre{margin:12px 0;background:var(--cp-surface);border-radius:8px;padding:16px}
+@media(hover:hover) and (pointer:fine){button:not([aria-pressed=true],.primary):hover{color:var(--cp-accent);background:var(--cp-accent-soft)}a:hover{color:var(--cp-accent-hover)}}
+@media(max-width:810px){.grid{grid-template-columns:1fr}.row{grid-template-columns:1fr;gap:5px}.map{padding:20px 12px}nav{gap:8px 16px}.map button{padding:10px 6px;font-size:15px}.middle{width:92%}.wire{height:30px}.map small{font-size:13px}}
+@media(prefers-reduced-motion:reduce){button:active{transform:none}}
+</style>
+</head>
+<body>
+<header><div class="brand"><svg viewBox="0 0 30 30" aria-hidden="true"><path d="M2 6h9v7H2zM16 6h12v7H16zM3 20v4m4-7v9m4-8v7m4-5v3m4-20v24m4-9v7m4-5v3"/></svg>Editsum</div>
+<nav aria-label="Guide"><a href="#architecture">Architecture</a><a href="#sync">Try sync</a><a href="#features">Editing</a><a href="#cli">Command line</a></nav></header>
+<main>
+<section id="architecture">
+<h1>One project, two ways to edit</h1>
+<p class="intro">Use the Mac app or the command line. Both save to the same file on your Mac. Select a part to explore it.</p>
+<div class="grid">
+<div class="map" role="group" aria-label="The app and CLI share a revision check and a project file. Preview and export read the saved timeline.">
+<div class="nodes">
+<button data-info="app"><svg viewBox="0 0 28 28" aria-hidden="true"><rect x="2" y="4" width="24" height="20" rx="3"/><path d="M2 10h24M8 10v14m4-6h10m-10-4h5"/></svg>Mac app<small>Trim, mix, play</small></button>
+<button data-info="cli"><svg viewBox="0 0 28 28" aria-hidden="true"><rect x="2" y="4" width="24" height="20" rx="3"/><path d="m7 10 4 4-4 4m8 0h6"/></svg>CLI or AI tool<small>Read, edit, watch</small></button>
+</div>
+<svg class="wire" viewBox="0 0 400 40" preserveAspectRatio="none" aria-hidden="true"><path d="M100 1v8q0 9 9 9h182q9 0 9-9V1M200 18v20m-5-6 5 6 5-6"/></svg>
+<button class="middle" data-info="engine">Shared edit engine<small>Check the revision before saving</small></button>
+<svg class="wire" viewBox="0 0 400 40" preserveAspectRatio="none" aria-hidden="true"><path d="M200 2v36m-5-6 5 6 5-6"/></svg>
+<button class="middle" data-info="file">Local project folder<small>project.v2 · sources · history</small></button>
+<svg class="wire" viewBox="0 0 400 40" preserveAspectRatio="none" aria-hidden="true"><path d="M200 2v36m-5-6 5 6 5-6"/></svg>
+<button class="middle" data-info="render">Preview &amp; export<small>AVPlayer for playback · FFmpeg for MP4</small></button>
+</div>
+<aside aria-live="polite"><h2 id="heading"></h2><p id="body"></p><h3 id="example"></h3><p id="detail"></p><p><a href="#sync">Try a volume conflict →</a></p></aside>
+</div>
+<p class="foot">Editsum saves projects locally. An external tool you choose to use has its own privacy settings.</p>
+</section>
+<section id="sync" hidden>
+<h1>What if you both move the slider?</h1>
+<p class="intro">This simulation is separate from your files. Move the slider, then try the AI edit prepared at revision 8.</p>
+<div class="grid">
+<div class="demo">
+<div class="spread"><label for="level"><strong>Music volume</strong></label><output id="gain" for="level">65%</output></div>
+<input id="level" type="range" value="65" min="0" max="100">
+<div class="spread"><b id="saved">Saved: 65% · r8</b><span id="base">AI read r8</span></div>
+<div class="actions"><button class="primary" id="apply">AI sets 30%</button><button id="read">Read latest</button><button id="reset">Restart</button></div>
+<p id="report" role="status">Both readers start at r8. The music is at 65%.</p>
+</div>
+<aside><h2>Only a current edit can save</h2>
+<p>During a drag you hear the change. Releasing saves one level, not every pointer movement. An AI tool can make the same edit by clip ID.</p>
+<p>If someone else saves first, the stale request fails. Read the current level and decide whether the change still makes sense. No automatic overwrite, even for edits to different clips.</p>
+<p><a href="#cli">Try an edit from Terminal →</a></p></aside>
+</div>
+<details><summary>What stays in sync?</summary><p>The saved clip list, order, source timing, audio starts, volume, mute, library and revision. Selection, playhead, playback, unfinished inputs and the UI layout stay local to the window.</p></details>
+<details><summary>When does it refresh?</summary><p>The app checks the active project roughly every 350 ms while running, and again on activation. A drag, unfinished timing field or sheet can defer a refresh. “New edit waiting” means the other edit is safe on disk. Finish or cancel yours to reload. A suspended Mac catches up when it wakes.</p></details>
+<details><summary>What happens if a save fails?</summary><p>Media work happens first. Under a per-project lock, the engine checks the revision again, saves the previous JSON and atomically replaces the current file. Readers see a complete old or new draft. If a write is interrupted, inspect <code>show</code> before retrying. Unreferenced media may remain. Don't hand-edit the JSON while working.</p></details>
+</section>
+<section id="features" hidden>
+<h1>From individual clips to one movie</h1>
+<p class="intro">Start with an empty project. Adding a source to the library does not put it on the timeline until you press its plus button.</p>
+<div class="row"><h3>Projects</h3><p>Choose Projects or press ⌘N. Pick a name and canvas. Each project lives in <code>~/Movies/Video Edit/</code>. The app remembers the last one you opened.</p></div>
+<div class="row"><h3>Library</h3><p>⌘I copies a file into the project. Import common video and audio formats, or turn a PNG, JPEG or WebP into a four-second still. Title creates a plain text clip. Use the plus next to a source to add it more than once.</p></div>
+<div class="row"><h3>Move the playhead</h3><p>Select a clip and drag on the ruler above it. <strong>Space</strong> plays or pauses. <strong>← / →</strong> pause and step one frame. Hold <strong>Shift</strong> to step one second.</p></div>
+<div class="row"><h3>Trim a clip</h3><div><p>Move inside the selected clip. <strong>Q</strong> removes the part before the playhead. <strong>W</strong> removes the playhead frame and everything after it. Each cut saves immediately. The timeline buttons do the same thing.</p><p>Video closes the gap. Trimming a standalone sound keeps the remaining audio in sync with the picture. For exact source frames, set In and Out, then Apply timing. Out is the first excluded frame. If a value is invalid, correct it and apply again or choose Cancel to restore the saved timing.</p></div></div>
+<div class="row"><h3>Cut out the middle</h3><p>Press <strong>⌘B</strong> at the start of the unwanted section. The right half is now selected. Move to the end of the section and press <strong>Q</strong>. Or press <strong>Delete</strong> to remove a whole selected clip. The source stays in the library.</p></div>
+<div class="row"><h3>Sound</h3><div><p>Audio starts at the playhead. Move it with Start at playhead or enter a frame. Each added sound has a separate lane. Overlaps mix together. Camera audio follows its clip; standalone sounds stay at their timeline positions.</p><p>Volume is per placement. 100% is original gain. 50% is about −6 dB, not necessarily half as loud. Mute remembers the slider. Reset restores 100% without unmuting. Silent footage shows no slider.</p></div></div>
+<div class="row"><h3>Save a clip</h3><p>Select any placement and choose Save as new clip. This renders its trimmed range and its own audio as MP4 or M4A in the library. Background music is not baked into an individual video clip.</p></div>
+<div class="row"><h3>History</h3><p>See who saved each revision and what changed. Restore creates another revision. History stores JSON, not a second copy of your footage. Move or back up the whole folder, including hidden files.</p></div>
+<div class="row"><h3>Export</h3><div><p>Press <strong>⌘E</strong> or choose <strong>Export MP4</strong>. Click <strong>Final Edits</strong> in the bottom bar to open this project’s exports in Finder. The CLI saves to the same folder. Each export gets a new filename with the revision number.</p><p>The H.264 movie includes stereo AAC audio up to the last video frame. Add video or a title before exporting.</p></div></div>
+</section>
+<section id="cli" hidden>
+<h1>Edit from Terminal</h1>
+<p class="intro">From the source folder, activate the Python environment used to build Editsum. Replace <code>NAME</code> with a project from the list.</p>
+<h3>Follow a project</h3>
+<pre>. ~/.venvs/editsum/bin/activate
+./video-edit list
+./video-edit select "NAME"
+./video-edit watch</pre>
+<p>Change the music in the app. Terminal prints the next saved level and revision. Stop watching with Control-C. A named watch stays on that project.</p>
+<h3 style="margin-top:24px">Change the music from Terminal</h3>
+<pre>./video-edit show "NAME"
+./video-edit edit "NAME" volume '{"id":"CLIP_ID","percent":30}' --rev N</pre>
+<p>First add a sound to the timeline. Replace <code>N</code> with the latest revision and <code>CLIP_ID</code> with the placement ID from <code>sequence.audio</code>, not a library ID. Exit 3 means a newer edit won. Read again and review the difference before retrying.</p>
+<details><summary>Create and export a new project</summary><pre>./video-edit new "First movie" --shape landscape
+./video-edit edit "First movie" title '{"text":"Opening","frames":90}' --rev 0
+./video-edit edit "First movie" add '{"source":"SOURCE_ID"}' --rev 1
+./video-edit export "First movie" --rev 2</pre><p>Choose an unused project name. Replace <code>SOURCE_ID</code> with the ID from <code>cuts</code> after creating the title. To import a file instead, use <code>./video-edit import "First movie" "PATH" --rev 0</code> on a fresh project.</p></details>
+<details><summary>Edit reference</summary><p>Each line is the action and JSON part of <code>./video-edit edit "NAME" ACTION JSON --rev N</code>. Run <code>show</code> for IDs and the latest revision after each operation. Frames are integers at 30 fps; video indexes start at zero.</p>
+<pre>add     '{"source":"SOURCE_ID","start":60}'
+volume  '{"id":"CLIP_ID","percent":45}'
+mute    '{"id":"CLIP_ID","muted":true}'
+trim    '{"id":"CLIP_ID","inFrame":0,"outFrame":90,"start":15}'
+split   '{"id":"CLIP_ID","frame":60}'
+move    '{"id":"VIDEO_ID","index":0}'
+move    '{"id":"AUDIO_ID","start":30}'
+clip    '{"id":"CLIP_ID","label":"Excerpt"}'
+remove  '{"id":"CLIP_ID"}'
+restore '{"revision":0}'</pre>
+<p><code>./video-edit history "NAME"</code> lists revisions. The source CLI shows help without arguments. Only the bundled <code>Editsum.app/Contents/Resources/video-edit</code> can launch the editor with <code>open "NAME"</code>.</p></details>
+<details><summary>Using an AI tool</summary><p>Ask it to read the named project with <code>show</code>, confirm the placement ID and make one edit with the observed revision and <code>--actor AI</code>. Stop on conflict and check the saved value. The actor label is descriptive, not authentication. Do not upload media.</p></details>
+</section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const copy = {
+  app:["A native Mac window","SwiftUI draws the library, player, inspector and timeline. AVPlayer plays the edit. A slider changes the selected sound immediately; releasing it submits a single edit.","What stays put","Changing volume updates the current audio mix without replacing the player item. A trim or reorder rebuilds the preview and pauses at the playhead."],
+  cli:["The same tools you use","A local agent reads a project with show, identifies a timeline clip and submits one operation with the revision it saw. The Mac app calls that same bundled command.","No second project","The CLI works with the window closed. The watch command follows saved revisions, not unsaved slider positions. It can skip intermediate states; History keeps each one."],
+  engine:["One writer at a time","The shared Python engine turns a request into one change. It checks the clip ID and limits, locks the project, then checks the revision again before replacing the file.","If you both change the music","You save 65% while an AI edit is based on an older cut. That request is rejected. The agent must read your 65% before deciding whether to try again."],
+  file:["The project is a folder","The project.v2 file stores sources and timeline placements separately. Two placements of one recording can have different trims and levels. Relative paths keep the media together.","How recovery works","Each edit saves the previous manifest under .history. A restore produces a new revision. This protects edit decisions, not deleted media or a failed drive."],
+  render:["One timeline, two renderers","AVFoundation previews the timeline. FFmpeg joins the video clips, trims audio, applies gain and mute, places tracks at their offsets, then encodes the mix.","Why the export can sound different","Both use the same edit values. The export also limits peaks and uses AAC compression. Listen to the final file for loud overlaps. Imported codecs must also work in AVFoundation for native playback."]
+};
+function select(part) {
+  document.querySelectorAll("[data-info]").forEach(b=>b.setAttribute("aria-pressed",b.dataset.info===part));
+  ["heading","body","example","detail"].forEach((id,i)=>$(id).textContent=copy[part][i]);
+}
+document.querySelectorAll("[data-info]").forEach(b=>b.onclick=()=>select(b.dataset.info));
+function page() {
+  const key=document.querySelector("section[id='"+CSS.escape(location.hash.slice(1))+"']")?.id||"architecture";
+  document.querySelectorAll("main>section").forEach(s=>s.hidden=s.id!==key);
+  document.querySelectorAll("nav a").forEach(a=>a.hash==="#"+key?a.setAttribute("aria-current","page"):a.removeAttribute("aria-current"));
+  window.scrollTo(0,0);
+}
+let revision=8, base=8, gain=65;
+function report(message){
+  $("saved").textContent=`Saved: ${gain}% · r${revision}`;
+  $("base").textContent=`AI read r${base}`;
+  $("level").value=gain; $("gain").textContent=gain+"%"; $("report").textContent=message;
+}
+$("level").oninput=e=>$("gain").textContent=e.target.value+"%";
+$("level").onchange=e=>{gain=Number(e.target.value);revision++;report("Your level is saved. The AI still has its earlier revision.");};
+$("apply").onclick=()=>{
+  if(base!==revision){report(`Conflict. The AI used r${base}, but r${revision} is current. Your ${gain}% stays. Read latest before retrying.`);return}
+  gain=30;revision++;report("Saved. The open editor picks up 30% without reopening the project.");
+};
+$("read").onclick=()=>{base=revision;report(`The AI sees ${gain}%. You can now decide whether to apply 30%.`);};
+$("reset").onclick=()=>{revision=base=8;gain=65;report("Both readers start at r8. The music is at 65%.");};
+window.onhashchange=page;select("engine");page();
+</script>
+</body>
+</html>

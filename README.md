@@ -1,8 +1,8 @@
 # Editsum
 
-Editsum edits a local, 30 fps video timeline on macOS. The `video-edit` CLI
-works from source. The [native editor](https://github.com/ahmedg10/editsum/issues/6)
-will use the same project files.
+Editsum edits a local, 30 fps video timeline on macOS. The native editor and
+the `video-edit` CLI share one project file. A change saved in either is
+available to the other without an import or a separate sync service.
 
 ## Run from source
 
@@ -21,6 +21,48 @@ The `imageio-ffmpeg` wheel includes FFmpeg. The check generates video and
 sound in a temporary home, edits them and verifies two exports without opening
 your projects. Activate the environment again in each new shell. From source,
 `./video-edit` prints help; `open` requires the bundled app.
+
+## Build the Mac app
+
+Use an Apple silicon Mac running macOS 14 or later, with Swift 6.2+ and the
+environment above active. From the repository root:
+
+```sh
+./build.sh
+open ./Editsum.app
+```
+
+The script builds and ad hoc signs a local app. It refuses to overwrite an
+existing path. Pass an unused output path such as `./build.sh ~/Desktop/Editsum.app`
+to build elsewhere. The bundle contains the CLI, not Python or its packages.
+It records the active interpreter's path so Finder can run it without your
+shell. Keep the app local and rebuild if you move the environment.
+
+Use **New project**, then **Import** or **Title**. Click **+** beside a source
+to append video or place audio at the playhead. Drag on the ruler, then trim
+or split the selected clip. **Export MP4** writes a new file to **Final Edits**.
+**Help → Editsum Guide** opens the [offline guide](Guide.html).
+
+The app checks for saved edits about every 350 ms and on activation. It waits
+while you adjust volume, edit timing or use a sheet. If another edit wins,
+review the refreshed project before trying again. Volume and mute update the
+player mix in place; timing changes rebuild the preview. Playback and selection
+stay local. AVFoundation must support the source codec for preview; FFmpeg
+renders the export. With the environment active, use
+`./Editsum.app/Contents/Resources/video-edit open NAME` to open a named project.
+
+To test the native editor and CLI together without using your projects:
+
+```sh
+work=$(mktemp -d)
+swiftc -swift-version 6 -target arm64-apple-macosx14.0 -D SYNC_CHECK \
+  -parse-as-library Project.swift Check.swift -o "$work/sync-check"
+python3 -B check.py "$work/sync-check"
+codesign --verify --strict --deep ./Editsum.app
+```
+
+The runner uses generated media in the check's temporary home. It exercises
+playback, delayed video, edits in both directions, stale saves and export.
 
 ## Make a one-second movie
 
