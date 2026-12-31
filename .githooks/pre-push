@@ -1,0 +1,25 @@
+#!/bin/sh
+set -eu
+
+reject() {
+    echo "editsum: $1" >&2
+    exit 1
+}
+
+target=refs/heads/${EDITSUM_BASE:?Set EDITSUM_BASE to the PR target branch}
+git check-ref-format "$target" || reject "Invalid PR target branch."
+base=$(git rev-parse --verify "refs/remotes/$1/$EDITSUM_BASE^{commit}")
+head=$(git rev-parse --verify HEAD)
+branch=$(git symbolic-ref HEAD)
+[ "$branch" != "$target" ] || reject "Push a topic branch, not the PR base."
+[ "${EDITSUM_REVIEW-}" = "Approve $base $head" ] ||
+    reject "Missing, blocked or stale review for the fetched base and HEAD."
+
+changes=$(git status --porcelain --untracked-files=normal)
+[ -z "$changes" ] || reject "Review a clean worktree."
+git diff --check "$base...$head"
+
+while read -r local_ref local_oid remote_ref remote_oid; do
+    [ "$local_oid" = "$head" ] && [ "$remote_ref" = "$branch" ] ||
+        reject "Push only the reviewed HEAD to its own branch."
+done
