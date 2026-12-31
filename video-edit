@@ -1,0 +1,101 @@
+#!/usr/bin/env -S python3 -B
+import argparse
+import json
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import projects as p
+
+
+def watch(name):
+    previous = None
+    while True:
+        target = name or p.latest()
+        if target:
+            doc = p.load(target)
+            marker = (target, doc["revision"])
+            if previous != marker:
+                change = doc.get("lastEdit", {})
+                print(f'{target} · r{doc["revision"]} · {change.get("actor", "Local")}: '
+                      f'{change.get("summary", "Initial cut")}', flush=True)
+                previous = marker
+        time.sleep(.35)
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Video Edit • local timeline and clip library")
+    commands = parser.add_subparsers(dest="command")
+    commands.add_parser("list", help="List local projects")
+    live = commands.add_parser("watch", help="Follow saved edits until Ctrl+C")
+    live.add_argument("name", nargs="?", help="Follow a particular project instead of the active one")
+    create = commands.add_parser("new", help="Create an empty project and remember it")
+    create.add_argument("name")
+    create.add_argument("--shape", choices=p.SIZES, default="portrait")
+    for command in ["open", "select", "show", "history", "import", "edit", "export"]:
+        sub = commands.add_parser(command)
+        sub.add_argument("name", nargs="?" if command in ("open", "show", "history") else None)
+        if command in ("import", "edit", "export"):
+            sub.add_argument("--rev", required=True, type=int, help="Revision from show")
+        if command == "import":
+            sub.add_argument("path", type=Path)
+        if command == "edit":
+            sub.add_argument("action", choices=["add", "volume", "mute", "move", "trim", "split",
+                                               "remove", "title", "clip", "restore"])
+            sub.add_argument("data", help="JSON object, e.g. '{\"id\":\"intro\",\"frame\":60}'")
+        if command in ("edit", "import"):
+            sub.add_argument("--actor", choices=["CLI", "AI", "Editor"], default="CLI")
+    args = parser.parse_args()
+    cmd = args.command
+    contents = Path(__file__).resolve().parent.parent
+    if cmd in ("open", None) and not (contents.name == "Contents" and contents.parent.suffix == ".app"
+                                     and (contents / "Info.plist").is_file()):
+        if cmd == "open":
+            parser.error("open requires the bundled macOS editor. Use select to switch projects.")
+        parser.print_help()
+        return
+    p.ROOT.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if cmd == "list":
+        print("\n".join(p.names()))
+        return
+    if cmd == "watch":
+        watch(args.name)
+        return
+    name = p.latest() if cmd is None or args.name is None else args.name
+    if cmd in ("select", "open", None):
+        if name:
+            p.load(name)
+            p.remember(name)
+        if cmd != "select":
+            subprocess.run(["/usr/bin/open", str(contents.parent)], check=True)
+        return
+    p.require(name, "Create a project with video-edit new NAME first.")
+    if cmd == "new":
+        result = p.create(args.name, args.shape)
+    elif cmd == "show":
+        result = p.load(name)
+    elif cmd == "history":
+        result = p.history(name)
+    elif cmd == "import":
+        with args.path.expanduser().open("rb") as source:
+            result = p.edit(name, args.rev, args.actor, "import", {"filename": args.path.name}, source)
+    elif cmd == "edit":
+        body = json.loads(args.data)
+        p.require(isinstance(body, dict), "An edit must be a JSON object.")
+        result = p.edit(name, args.rev, args.actor, args.action, body)
+    elif cmd == "export":
+        result = {"file": str(p.folder(name) / p.export(name, args.rev)), "revision": args.rev}
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        sys.exit(0)
+    except p.Conflict as exc:
+        print("Conflict: " + str(exc), file=sys.stderr)
+        sys.exit(3)
+    except (ValueError, OSError, KeyError, TypeError, subprocess.CalledProcessError) as exc:
+        sys.exit(f"Video Edit: {exc}")

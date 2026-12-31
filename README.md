@@ -1,17 +1,58 @@
 # Editsum
 
-Editsum is a planned macOS video editor. Its timeline and terminal commands will
-edit the same local project. This first layer adds the review workflow, not the app.
+Editsum edits a local, 30 fps video timeline on macOS. The `video-edit` CLI
+works from source. The [native editor](https://github.com/ahmedg10/editsum/issues/6)
+will use the same project files.
 
-## Planned editing flow
+## Run from source
 
-- **Project:** The [bundled Python CLI](https://github.com/ahmedg10/editsum/issues/3)
-  will write edits to a revisioned `project.v2` in the local project folder.
-  A stale edit must not overwrite a newer revision.
-- **Preview:** The [SwiftUI timeline](https://github.com/ahmedg10/editsum/issues/6)
-  will send changes through the CLI and use AVPlayer to preview the same
-  revision without modifying the source media.
-- **Export:** FFmpeg will write a new movie only when you explicitly request an export.
+On an Apple silicon Mac, install the Xcode Command Line Tools for Python 3.9+
+(`xcode-select --install` if needed). Titles use the macOS Arial Bold font.
+From the repository root:
+
+```sh
+/usr/bin/python3 -m venv ~/.venvs/editsum
+. ~/.venvs/editsum/bin/activate
+python3 -m pip install 'Pillow==11.3.0' 'imageio-ffmpeg==0.6.0'
+python3 -B check.py
+```
+
+The `imageio-ffmpeg` wheel includes FFmpeg. The check generates video and
+sound in a temporary home, edits them and verifies two exports without opening
+your projects. Activate the environment again in each new shell. From source,
+`./video-edit` prints help; `open` requires the bundled app.
+
+## Make a one-second movie
+
+These commands create `~/Movies/Video Edit/Demo/` and put a title in its library:
+
+```sh
+./video-edit new Demo --shape square
+./video-edit edit Demo title '{"text":"Hello","frames":30}' --rev 0
+```
+
+Replace `SOURCE_ID` with the returned `cuts[0].id`. Adding a placement leaves
+the source intact. Each export writes a new MP4 in the project's `Final Edits/`.
+
+```sh
+./video-edit edit Demo add '{"source":"SOURCE_ID"}' --rev 1
+./video-edit export Demo --rev 2
+```
+
+`./video-edit show Demo` reads `project.v2`. Use its current `revision` for
+`--rev` on `import`, `edit` and `export`. A stale request exits with code 3:
+read the project again before retrying. Saves replace the file atomically.
+Use `list` to find projects, `select Demo` to switch and `watch Demo` to follow
+changes. `history Demo` lists earlier revisions. To restore revision 1 as
+revision 3, run `./video-edit edit Demo restore '{"revision":1}' --rev 2`.
+
+`import Demo PATH` copies a source into the library. Use `add` to reuse it,
+optionally with `start` for audio. For other edits, pass the placement `id`
+from `sequence.clips` or `sequence.audio`, not the source ID. `trim` takes
+source frames `inFrame` and `outFrame` (end exclusive); `split` takes a timeline
+`frame`. `move` takes a zero-based video `index` or audio `start` frame.
+`volume` takes `percent` (0 to 100), `mute` takes `muted` (true or false), and
+`remove` drops only the placement.
 
 ## Contribution workflow
 
