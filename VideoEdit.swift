@@ -28,8 +28,7 @@ struct VideoEdit: App {
                 .onDisappear {
                     if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
                     keyMonitor = nil
-                    editor.player.pause()
-                    editor.playing = false
+                    editor.pause()
                 }
         }
         .defaultSize(width: 1260, height: 820)
@@ -359,7 +358,6 @@ struct Inspector: View {
                     HStack {
                         Button("Cancel") { reset(); editor.refresh() }
                         Button("Apply timing") {
-                            editor.trimPending = false
                             editor.edit("trim", ["id": row.id, "inFrame": first, "outFrame": last, "start": start])
                         }.buttonStyle(.borderedProminent)
                     }
@@ -387,6 +385,21 @@ struct Timeline: View {
     var seq: SequenceData { project.sequence }
     var index: Int? { seq.clips.firstIndex { $0.id == editor.selection } }
     var span: Int { max(1, seq.length, seq.audio.map(\.end).max() ?? 0) }
+    func ruler(_ scale: CGFloat, viewport: CGFloat) -> some View {
+        let step = max(30, Int(ceil(85 / (scale * 30))) * 30)
+        let spacing = CGFloat(step) * scale
+        let count = (span - 1) / step + 1
+        return GeometryReader { area in
+            let left = max(0, -area.frame(in: .scrollView).minX)
+            let first = min(count, Int(left / spacing))
+            let end = min(count, first + Int(ceil(viewport / spacing)) + 1)
+            ForEach(first..<end, id: \.self) { tick in
+                Text(clock(tick * step)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    .frame(height: 29).offset(x: CGFloat(tick) * spacing)
+            }
+        }
+    }
+
     func lane(_ row: Clip, _ scale: CGFloat) -> some View {
         let selected = editor.selection == row.id
         let src = project.source(row)
@@ -440,7 +453,6 @@ struct Timeline: View {
             GeometryReader { area in
                 let width = max(area.size.width - 74, CGFloat(span) * 1.5)
                 let scale = width / CGFloat(span)
-                let step = max(30, Int(ceil(85 / (scale * 30))) * 30)
                 ScrollView([.horizontal, .vertical]) {
                     HStack(alignment: .top, spacing: 10) {
                         VStack(alignment: .leading, spacing: 4) {
@@ -449,15 +461,11 @@ struct Timeline: View {
                         }.font(.callout).foregroundStyle(.secondary).padding(.top, 33).frame(width: 56)
                         ZStack(alignment: .topLeading) {
                             VStack(alignment: .leading, spacing: 4) {
-                                ZStack(alignment: .leading) {
-                                    ForEach(Array(stride(from: 0, to: span, by: step)), id: \.self) { n in
-                                        Text(clock(n)).font(.caption.monospacedDigit()).foregroundStyle(.secondary).offset(x: CGFloat(n)*scale)
-                                    }
-                                }
-                                .frame(width: width, height: 29, alignment: .leading).clipped().contentShape(Rectangle())
-                                .gesture(DragGesture(minimumDistance: 0).onChanged { value in editor.seek(Int((value.location.x/scale).rounded())) })
-                                .accessibilityLabel("Scrub timeline")
-                                .help("Drag the playhead inside the selected clip to trim or split it")
+                                ruler(scale, viewport: area.size.width)
+                                    .frame(width: width, height: 29).clipped().contentShape(Rectangle())
+                                    .gesture(DragGesture(minimumDistance: 0).onChanged { value in editor.seek(Int((value.location.x/scale).rounded())) })
+                                    .accessibilityLabel("Scrub timeline")
+                                    .help("Drag the playhead inside the selected clip to trim or split it")
                                 ZStack(alignment: .leading) {
                                     ForEach(seq.clips) { lane($0, scale) }
                                 }.frame(width: width, height: 44, alignment: .leading).background(.quaternary)

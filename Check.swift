@@ -24,6 +24,14 @@ struct Check {
         print("Preview holds the first blue frame and turns white on frame 15, matching export.")
     }
 
+    @MainActor static func checkGain(_ preview: Preview, id: String, expected: Float) throws {
+        guard let param = preview.item.audioMix?.inputParameters.first(where: { $0.trackID == preview.sound[id]?.trackID })
+        else { throw Problem("Missing audio mix") }
+        var gain: Float = 0
+        precondition(param.getVolumeRamp(for: .zero, startVolume: &gain, endVolume: nil, timeRange: nil))
+        precondition(abs(gain - expected) < 0.001)
+    }
+
     @MainActor static func main() async throws {
         guard CommandLine.arguments.count == 4 else { throw Problem("Run this check through check.py.") }
         let editor = Editor()
@@ -41,6 +49,15 @@ struct Check {
             if let problem = editor.problem ?? editor.syncProblem { throw Problem(problem) }
             precondition(editor.busy.isEmpty && !editor.loading)
         }
+        func waitForRejection(_ reason: String) async throws {
+            do {
+                try await waitForEdit()
+            } catch let error as Problem where error.errorDescription?.contains(reason) == true {
+                editor.problem = nil
+                return
+            }
+            throw Problem("Expected an edit to be rejected: \(reason)")
+        }
         editor.refresh()
         guard let before = editor.project else { throw Problem(editor.syncProblem ?? "Missing project") }
         let id = CommandLine.arguments[2]
@@ -53,10 +70,20 @@ struct Check {
         try await checkPicture(preview.item, at: before.sequence.clips[2].startFrame)
         editor.player.isMuted = true
         precondition(press(" "))
-        for _ in 0..<100 where editor.player.currentTime().seconds <= 0 {
+        for _ in 0..<100 where editor.player.currentTime().seconds < 0.15 {
             try await Task.sleep(for: .milliseconds(50))
         }
-        precondition(editor.player.currentTime().seconds > 0 && editor.player.rate > 0)
+        let played = editor.player.currentTime().seconds
+        precondition(played >= 0.15 && editor.player.rate > 0 && editor.frame == 0)
+        precondition(press(" ") && !editor.playing && editor.frame >= Int(played * 30))
+        let paused = time(editor.frame).seconds
+        for _ in 0..<100 where abs(editor.player.currentTime().seconds - paused) > 0.002 {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        precondition(abs(editor.player.currentTime().seconds - paused) <= 0.002)
+        print("Pausing between timer ticks synchronized the playhead and picture.")
+        editor.seek(0)
+        precondition(press(" "))
         editor.adjusting = true
         let payload = #"{"id":"\#(id)","percent":41}"#
         _ = try await command(["edit", before.name, "volume", payload, "--rev", "\(before.revision)", "--actor", "AI"])
@@ -64,20 +91,11 @@ struct Check {
         precondition(editor.pendingUpdate && editor.project?.revision == start)
         editor.adjusting = false
         editor.edit("volume", ["id": id, "percent": 90])
-        do {
-            try await waitForEdit()
-            throw Problem("A stale slider edit overwrote the CLI edit.")
-        } catch let error as Problem where error.errorDescription?.hasPrefix("Conflict:") == true {
-            editor.problem = nil
-        }
+        try await waitForRejection("Conflict:")
         precondition(!editor.pendingUpdate && editor.project?.revision == before.revision + 1)
         precondition(editor.project?.sequence.audio.first?.percent == 41)
         precondition(editor.preview?.item === preview.item)
-        guard let param = preview.item.audioMix?.inputParameters.first(where: { $0.trackID == preview.sound[id]?.trackID })
-        else { throw Problem("Missing audio mix") }
-        var gain: Float = 0
-        precondition(param.getVolumeRamp(for: .zero, startVolume: &gain, endVolume: nil, timeRange: nil))
-        precondition(abs(gain - 0.41) < 0.001)
+        try checkGain(preview, id: id, expected: 0.41)
         print("Stale slider edit rejected. AVPlayer kept the same item and picked up the CLI's 41% gain.")
         editor.edit("volume", ["id": id, "percent": 65])
         try await waitForEdit()
@@ -86,6 +104,16 @@ struct Check {
         precondition(saved.lastEdit?.actor == "Editor" && saved.sequence.audio.first?.percent == 65)
         precondition(editor.preview?.item === preview.item)
         print("The CLI read the editor's 65% change from the active project.")
+
+        let loadingEditor = Editor()
+        loadingEditor.apply(before)
+        guard let build = loadingEditor.build else { throw Problem("Missing preview build") }
+        loadingEditor.apply(saved)
+        precondition(loadingEditor.build == build && !build.isCancelled)
+        await build.value
+        guard let loaded = loadingEditor.preview else { throw Problem(loadingEditor.problem ?? "Preview failed") }
+        try checkGain(loaded, id: id, expected: 0.65)
+        print("A gain change during loading kept the same build and installed the latest mix.")
 
         precondition(press("\u{F703}", .shift) && !editor.playing && editor.frame == 30)
         precondition(press("\u{F702}") && editor.frame == 29)
@@ -121,12 +149,20 @@ struct Check {
         precondition(press("\u{7f}"))
         try await waitForEdit()
         precondition(editor.project?.sequence.audio.count == 1 && editor.selected?.end == 27)
+        editor.trimPending = true
+        editor.edit("trim", ["id": id, "inFrame": 24, "outFrame": 24])
+        try await waitForRejection("Out frame")
+        precondition(editor.trimPending && editor.selected?.inFrame == 12)
+        editor.edit("trim", ["id": id, "inFrame": 13, "outFrame": 24])
+        try await waitForEdit()
+        precondition(!editor.trimPending && editor.selected?.inFrame == 13)
+        print("Rejected timing stayed pending until the corrected edit saved.")
         editor.exportMovie()
         try await waitForEdit()
         precondition(editor.exported?.deletingLastPathComponent().lastPathComponent == "Final Edits")
         print("Frame stepping, protected inputs, video and audio trims, split, delete and export passed.")
 
-        let name = "alpha test"
+        let name = "mix"
         editor.run(["new", name, "--shape", "square"], "Creating project")
         try await waitForEdit()
         precondition(editor.project?.name == name && editor.project?.cuts.isEmpty == true && editor.preview == nil)
@@ -134,10 +170,15 @@ struct Check {
         try await waitForEdit()
         let imported = try JSONDecoder().decode(Project.self, from: await command(["show"]))
         precondition(imported.name == name && imported.cuts.first?.frames == 30 && imported.revision == 1)
+        // Process decomposes accented arguments on macOS. Cover the CLI's precomposed spelling too.
+        precondition(["Été", "Zebra", "mix"].sorted(by: Project.namePrecedes) == ["mix", "Zebra", "Été"])
+        _ = try await command(["new", "Été"])
         try FileManager.default.removeItem(at: library.appending(path: ".latest"))
         editor.refresh()
         let fallback = try JSONDecoder().decode(Project.self, from: await command(["show"]))
-        precondition(editor.project?.name == fallback.name && fallback.name == name)
+        let names = String(decoding: try await command(["list"]), as: UTF8.self).split(separator: "\n").map(String.init)
+        precondition(editor.projects == names)
+        precondition(editor.project?.name == fallback.name && fallback.name == names.first)
         let alias = before.name.lowercased()
         let insensitive = FileManager.default.fileExists(atPath: library.appending(path: alias).path)
         _ = try await command(["select", insensitive ? alias : before.name])

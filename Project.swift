@@ -45,6 +45,15 @@ struct Project: Decodable {
     let sequence: SequenceData
     let cuts: [Source]
     let lastEdit: Edit?
+
+    // projects.names() orders case-folded code points, not localized display names.
+    static func namePrecedes(_ lhs: String, _ rhs: String) -> Bool {
+        func key(_ name: String) -> String.UnicodeScalarView {
+            name.folding(options: .caseInsensitive, locale: nil).unicodeScalars
+        }
+        return key(lhs).lexicographicallyPrecedes(key(rhs))
+    }
+
     func source(_ row: Clip) -> Source? { cuts.first { $0.id == row.cut } }
     func file(_ relative: String) throws -> URL {
         let base = library.appending(path: name, directoryHint: .isDirectory)
@@ -164,9 +173,7 @@ struct Preview {
             video.instructions = instructions
             item.videoComposition = video
         }
-        let preview = Preview(item: item, sound: sound)
-        preview.mix(project)
-        return preview
+        return Preview(item: item, sound: sound)
     }
 }
 
@@ -226,7 +233,7 @@ final class Editor {
     var preview: Preview?
     var playing = false
     var loading = false
-    @ObservationIgnored private var build: Task<Void, Never>?
+    @ObservationIgnored private(set) var build: Task<Void, Never>?
     @ObservationIgnored private var bytes = Data()
     @ObservationIgnored private var failedItem: AVPlayerItem?
     enum Panel: String, Identifiable {
@@ -245,13 +252,15 @@ final class Editor {
             let names = try folders.filter {
                 try $0.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true &&
                     fm.fileExists(atPath: $0.appending(path: "project.v2").path)
-            }.map(\.lastPathComponent).sorted { $0.caseInsensitiveCompare($1) == .orderedAscending }
+            }.map(\.lastPathComponent).sorted(by: Project.namePrecedes)
             if names != projects { projects = names }
             let pointer = library.appending(path: ".latest")
-            let latest = fm.fileExists(atPath: pointer.path) ? try String(contentsOf: pointer, encoding: .utf8) : nil
-            guard let name = names.first(where: { $0 == latest }) ?? names.first else {
-                player.pause()
+            let latest = fm.fileExists(atPath: pointer.path) ? try String(contentsOf: pointer, encoding: .utf8) : ""
+            guard let name = names.first(where: { $0.utf8.elementsEqual(latest.utf8) }) ?? names.first else {
+                if project != nil { clearPreview() }
                 project = nil
+                trimPending = false
+                pendingUpdate = false
                 bytes = Data()
                 syncProblem = nil
                 return
@@ -290,10 +299,21 @@ final class Editor {
         } catch { syncProblem = "Sync paused: \(error.localizedDescription)" }
     }
 
+    private func clearPreview() {
+        build?.cancel()
+        build = nil
+        player.pause()
+        playing = false
+        loading = false
+        preview = nil
+        player.replaceCurrentItem(with: nil)
+    }
+
     func apply(_ updated: Project) {
         let previous = project
         let switched = updated.name != previous?.name
         project = updated
+        if switched || updated.revision != previous?.revision { trimPending = false }
         if switched {
             selection = nil
             frame = 0
@@ -302,15 +322,11 @@ final class Editor {
         if selected == nil {
             selection = updated.sequence.audio.first?.id ?? updated.sequence.clips.first?.id
         }
-        if let previous, let preview, updated.sameTiming(as: previous) {
-            preview.mix(updated)
+        if let previous, loading || preview != nil, updated.sameTiming(as: previous) {
+            preview?.mix(updated)
             return
         }
-        build?.cancel()
-        player.pause()
-        playing = false
-        preview = nil
-        player.replaceCurrentItem(with: nil)
+        clearPreview()
         frame = min(frame, max(0, updated.sequence.length - 1))
         loading = updated.sequence.length > 0
         guard loading else { return }
@@ -318,6 +334,9 @@ final class Editor {
             do {
                 let result = try await Preview.build(updated)
                 try Task.checkCancellation()
+                // Gain or mute may have changed while the tracks loaded.
+                guard let project else { return }
+                result.mix(project)
                 preview = result
                 player.replaceCurrentItem(with: result.item)
                 seek(frame)
@@ -331,15 +350,18 @@ final class Editor {
         }
     }
 
+    private var playbackFrame: Int {
+        let position = player.currentTime().convertScale(30, method: .roundTowardZero)
+        return position.isNumeric ? max(0, Int(position.value)) : frame
+    }
+
     func tick() {
         if let item = player.currentItem, item.status == .failed, failedItem !== item {
             failedItem = item
             problem = item.error?.localizedDescription ?? "Preview could not play this media."
         }
         if playing {
-            let t = player.currentTime().seconds
-            guard t.isFinite else { return }
-            frame = max(0, Int((t * 30).rounded()))
+            frame = playbackFrame
             if player.rate == 0 && player.timeControlStatus != .waitingToPlayAtSpecifiedRate { playing = false }
         }
     }
@@ -353,14 +375,19 @@ final class Editor {
         player.seek(to: time(frame), toleranceBefore: .zero, toleranceAfter: .zero)
     }
 
+    func pause() {
+        guard playing else { return }
+        player.pause()
+        playing = false
+        seek(playbackFrame)
+    }
+
     func toggle() {
         guard preview != nil else { return }
-        if playing { player.pause() }
-        else {
-            if frame >= (project?.sequence.length ?? 0) { seek(0) }
-            player.play()
-        }
-        playing.toggle()
+        if playing { pause(); return }
+        if frame >= (project?.sequence.length ?? 0) { seek(0) }
+        player.play()
+        playing = true
     }
 
     enum Cut { case trimStart, trimEnd, split }
