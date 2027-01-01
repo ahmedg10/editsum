@@ -1,4 +1,5 @@
 import SwiftUI
+import Carbon.HIToolbox
 
 enum EditorAction: String, CaseIterable, Codable {
     case play, previousFrame, nextFrame, previousSecond, nextSecond
@@ -45,6 +46,11 @@ struct KeyChord: Hashable, Codable, CustomStringConvertible {
     }
 
     init?(_ event: NSEvent) {
+        if (event.charactersIgnoringModifiers ?? "").isEmpty,
+           event.keyCode == kVK_Delete || event.keyCode == kVK_ForwardDelete {
+            self.init("\u{7f}", event.modifierFlags)
+            return
+        }
         switch event.specialKey {
         case .delete, .backspace, .deleteForward: self.init("\u{7f}", event.modifierFlags)
         default:
@@ -120,7 +126,7 @@ struct ShortcutDraft {
 
     mutating func record(_ event: NSEvent) {
         guard let recording, !event.isARepeat else { return }
-        if event.keyCode == 53 {
+        if event.keyCode == kVK_Escape {
             self.recording = nil
             warning = nil
             return

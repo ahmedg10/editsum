@@ -229,6 +229,7 @@ final class Editor {
     var projects = [String]()
     var project: Project?
     var selection: String? { didSet { blockedShortcut = nil } }
+    private(set) var pointerRemovalRevision: Int?
     var selected: Clip? { project?.sequence.all.first { $0.id == selection } }
     private var panelBlock: String? {
         if !busy.isEmpty { return "\(busy) in progress. Wait for it to finish, then try again." }
@@ -338,17 +339,23 @@ final class Editor {
 
     func apply(_ updated: Project) {
         blockedShortcut = nil
+        pointerRemovalRevision = nil
         let previous = project
         let switched = updated.name != previous?.name
         project = updated
         if switched || updated.revision != previous?.revision { trimPending = false }
         if switched {
-            selection = nil
             frame = 0
             exported = nil
         }
-        if selected == nil {
+        if switched || previous?.sequence.all.isEmpty == true {
             selection = updated.sequence.audio.first?.id ?? updated.sequence.clips.first?.id
+        } else if let previous, let selection, selected == nil {
+            // After several CLI edits, lastEdit can refer to an unrelated placement.
+            let singleEdit = updated.revision > previous.revision && updated.revision == previous.revision + 1
+            let video = previous.sequence.clips.contains { $0.id == selection }
+            let lane = video ? updated.sequence.clips : updated.sequence.audio
+            self.selection = singleEdit ? lane.first { $0.id == updated.lastEdit?.clip }?.id : nil
         }
         if let previous, canReusePreview, updated.sameTiming(as: previous) {
             preview?.mix(updated)
@@ -441,12 +448,32 @@ final class Editor {
         switch operation {
         case .trimStart:
             // Video ripples; a standalone sound keeps its remaining samples in sync with picture.
-            edit("trim", ["id": row.id, "inFrame": sourceFrame, "outFrame": row.outFrame, "start": frame], select: true)
+            edit("trim", ["id": row.id, "inFrame": sourceFrame, "outFrame": row.outFrame, "start": frame], after: .select)
         case .trimEnd:
             edit("trim", ["id": row.id, "inFrame": row.inFrame, "outFrame": sourceFrame])
         case .split:
-            edit("split", ["id": row.id, "frame": frame], select: true)
+            edit("split", ["id": row.id, "frame": frame], after: .select)
         }
+    }
+
+    func selectClip(_ clip: Clip, in window: NSWindow?) {
+        guard canOpenPanel else { return }
+        // A plain SwiftUI button can leave the inspector's field editor or slider focused.
+        guard window?.makeFirstResponder(nil) != false else {
+            problem = "Finish editing the current field before selecting a clip."
+            return
+        }
+        guard !trimPending else { return }
+        selection = clip.id
+        seek(clip.startFrame)
+    }
+
+    func removeSelected(pointer: Bool) {
+        guard readyForCommand, let selected else {
+            blockedShortcut = .remove
+            return
+        }
+        edit("remove", ["id": selected.id], after: pointer ? .confirmRemoval : .select)
     }
 
     func exportMovie() {
@@ -525,14 +552,16 @@ final class Editor {
         case .trimStart: cut(.trimStart)
         case .trimEnd: cut(.trimEnd)
         case .split: cut(.split)
-        case .remove:
-            if let selected { edit("remove", ["id": selected.id]) }
+        case .remove: removeSelected(pointer: false)
         }
         return true
     }
 
-    func run(_ args: [String], _ title: String, selectResult: Bool = false) {
+    enum AfterEdit { case keep, select, confirmRemoval }
+
+    func run(_ args: [String], _ title: String, after: AfterEdit = .keep) {
         guard busy.isEmpty else { return }
+        pointerRemovalRevision = nil
         busy = title
         let original = project?.name
         Task {
@@ -540,11 +569,14 @@ final class Editor {
             do {
                 let data = try await command(args)
                 refresh(force: true)
-                if selectResult, original == project?.name {
+                if after != .keep, original == project?.name, syncProblem == nil {
                     let saved = try JSONDecoder().decode(Project.self, from: data)
-                    if let id = saved.lastEdit?.clip, saved.revision == project?.revision {
-                        selection = id
+                    if saved.name == original, saved.revision == project?.revision {
+                        selection = saved.lastEdit?.clip
                         if let selected { seek(selected.startFrame) }
+                        if after == .confirmRemoval, !Task.isCancelled, problem == nil {
+                            pointerRemovalRevision = saved.revision
+                        }
                     }
                 }
                 if args.first == "history" {
@@ -564,13 +596,13 @@ final class Editor {
         }
     }
 
-    func edit(_ action: String, _ values: [String: Any], select: Bool = false) {
+    func edit(_ action: String, _ values: [String: Any], after: AfterEdit = .keep) {
         guard let project else { return }
         do {
             let data = try JSONSerialization.data(withJSONObject: values)
             run(["edit", project.name, action, String(decoding: data, as: UTF8.self),
                  "--rev", "\(project.revision)", "--actor", "Editor"],
-                action == "clip" ? "Rendering clip" : "Saving", selectResult: select)
+                action == "clip" ? "Rendering clip" : "Saving", after: after)
         } catch { problem = error.localizedDescription }
     }
 }

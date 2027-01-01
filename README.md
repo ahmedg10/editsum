@@ -54,6 +54,12 @@ bottom bar for the reason and next step. Text fields, sliders and sheets keep
 their own keyboard controls. Only frame and second steps repeat. Editsum
 cannot diagnose a combination that macOS intercepts before it reaches the app.
 
+Click a timeline clip, then press **Delete** or **Forward Delete** (the default
+binding) or choose **Remove from timeline**. Apply or cancel unfinished timing
+changes first. This removes one placement, not its source. Editsum selects the
+next clip on the same track, then the previous one if needed. An empty track
+leaves nothing selected. Use **History** to restore an earlier revision.
+
 The app checks for saved edits about every 350 ms and on activation. It waits
 while you adjust volume, edit timing or use a sheet. If another edit wins,
 review the refreshed project before trying again. Volume and mute update the
@@ -74,7 +80,8 @@ codesign --verify --strict --deep ./Editsum.app
 
 The runner uses generated media in the check's temporary home and isolated
 shortcut preferences. It exercises rebinding, blocked commands, playback,
-delayed video, edits in both directions, stale saves and export.
+delayed video, clip focus and removal, edits in both directions, stale saves,
+history and export.
 
 ## Make a one-second movie
 
