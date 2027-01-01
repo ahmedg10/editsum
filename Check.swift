@@ -43,27 +43,69 @@ struct Check {
         return url
     }
 
+    @MainActor static func key(_ text: String, _ flags: NSEvent.ModifierFlags = [], repeating: Bool = false) -> NSEvent {
+        guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
+            timestamp: 0, windowNumber: 0, context: nil, characters: text,
+            charactersIgnoringModifiers: text, isARepeat: repeating, keyCode: text == "\u{1b}" ? 53 : 0)
+        else { preconditionFailure("Cannot construct key event") }
+        return event
+    }
+
+    @MainActor static func checkShortcuts(_ preferences: UserDefaults) throws {
+        let editor = Editor(preferences: preferences)
+        editor.modal = .shortcuts
+        var draft = ShortcutDraft(keys: editor.shortcuts, recording: .split)
+        for (event, reason) in [(key("q"), "Trim start"), (key("q", .command), "reserved"),
+                                (key(",", .command), "reserved"), (key("\t"), "A–Z"), (key("k", .function), "Fn")] {
+            draft.record(event)
+            precondition(draft.warning?.contains(reason) == true && draft.recording == .split && draft.keys == editor.shortcuts)
+        }
+        draft.record(key("\u{1b}"))
+        precondition(draft.recording == nil && draft.warning == nil && draft.keys == editor.shortcuts)
+        draft.recording = .split
+        draft.record(key("s", repeating: true))
+        precondition(draft.recording == .split)
+        draft.record(key("K", [.shift, .command]))
+        precondition(draft.keys[.split].description == "⇧⌘K" && draft.warning == nil && draft.recording == nil)
+        draft.recording = .newProject
+        draft.record(key("p", [.control, .option]))
+        precondition(editor.shortcuts == Shortcuts() && !editor.handleShortcut(key("n", .command)))
+        try editor.saveShortcuts(draft.keys)
+        precondition(editor.modal == nil && editor.shortcuts == draft.keys)
+        editor.modal = .shortcuts
+        draft = ShortcutDraft()
+        editor.modal = nil // Cancel a draft reset.
+        precondition(editor.shortcuts != draft.keys && Editor(preferences: preferences).shortcuts == editor.shortcuts)
+    }
+
     @MainActor static func main() async throws {
         guard CommandLine.arguments.count == 4 else { throw Problem("Run this check through check.py.") }
-        let editor = Editor()
+        let domain = "editsum-check-\(UUID())"
+        guard let preferences = UserDefaults(suiteName: domain) else { throw Problem("Missing test preferences") }
+        defer { preferences.removePersistentDomain(forName: domain) }
+        try checkShortcuts(preferences)
+        let editor = Editor(preferences: preferences)
         func press(_ text: String, _ flags: NSEvent.ModifierFlags = [], repeating: Bool = false) -> Bool {
-            guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
-                timestamp: 0, windowNumber: 0, context: nil, characters: text,
-                charactersIgnoringModifiers: text, isARepeat: repeating, keyCode: 0)
-            else { preconditionFailure("Cannot construct key event") }
-            return editor.handleTimelineKey(event)
+            editor.handleShortcut(key(text, flags, repeating: repeating))
         }
-        func waitForEdit() async throws {
+        func blocked(_ text: String, _ flags: NSEvent.ModifierFlags = [], because reason: String) {
+            let frame = editor.frame, selection = editor.selection, revision = editor.project?.revision, busy = editor.busy
+            precondition(press(text, flags) && editor.shortcutNotice?.contains(reason) == true, reason)
+            precondition(editor.frame == frame && editor.selection == selection && !editor.playing)
+            precondition(editor.project?.revision == revision && editor.busy == busy && editor.modal == nil)
+        }
+        func waitForEdit(_ editor: Editor = editor) async throws {
             for _ in 0..<200 where !editor.busy.isEmpty || editor.loading {
                 try await Task.sleep(for: .milliseconds(50))
             }
             if let problem = editor.problem ?? editor.syncProblem { throw Problem(problem) }
             precondition(editor.busy.isEmpty && !editor.loading)
         }
-        func waitForRejection(_ reason: String) async throws {
+        func waitForRejection(_ reason: String, on editor: Editor = editor) async throws {
             do {
-                try await waitForEdit()
+                try await waitForEdit(editor)
             } catch let error as Problem where error.errorDescription?.contains(reason) == true {
+                precondition(!editor.handleShortcut(key("q")) && editor.problem == error.errorDescription)
                 editor.problem = nil
                 return
             }
@@ -78,18 +120,25 @@ struct Check {
             }
             throw Problem("Playback did not advance past \(seconds) seconds.")
         }
+        blocked("i", .command, because: "open a project")
+        precondition(!press("n", .command) && !press("p", .control))
+        precondition(press("p", [.control, .option]) && editor.modal == .new && editor.shortcutNotice == nil)
+        editor.modal = nil
         editor.refresh()
         guard let before = editor.project else { throw Problem(editor.syncProblem ?? "Missing project") }
         let id = CommandLine.arguments[2]
         let start = Int(CommandLine.arguments[3])
         precondition(start == before.revision)
+        blocked(" ", because: "loading")
         try await waitForEdit()
+        precondition(editor.shortcutNotice == nil)
         guard let preview = editor.preview else { throw Problem(editor.problem ?? "Missing preview") }
         let duration = try await preview.item.asset.load(.duration)
         precondition(abs(duration.seconds - 1.9) < 0.002)
         try await checkPicture(preview.item, at: before.sequence.clips[2].startFrame)
         editor.player.isMuted = true
         precondition(press(" "))
+        precondition(press(" ", repeating: true) && editor.playing)
         let played = try await playbackTime(after: 0.15)
         precondition(editor.frame == 0)
         precondition(press(" ") && !editor.playing && editor.frame >= Int(played * 30))
@@ -125,7 +174,13 @@ struct Check {
         precondition(editor.preview?.item === preview.item)
         print("The CLI read the editor's 65% change from the active project.")
 
-        let loadingEditor = Editor()
+        let unavailable = Editor(preferences: preferences)
+        unavailable.apply(Project(name: before.name, format: before.format, revision: before.revision,
+                                  schemaVersion: before.schemaVersion, sequence: before.sequence, cuts: [], lastEdit: nil))
+        try await waitForRejection("Unknown source", on: unavailable)
+        precondition(unavailable.handleShortcut(key(" ")) && unavailable.shortcutNotice?.contains("Unknown source") == true)
+
+        let loadingEditor = Editor(preferences: preferences)
         loadingEditor.apply(before)
         guard let build = loadingEditor.build else { throw Problem("Missing preview build") }
         loadingEditor.apply(saved)
@@ -135,24 +190,62 @@ struct Check {
         try checkGain(loaded, id: id, expected: 0.65)
         print("A gain change during loading kept the same build and installed the latest mix.")
 
+        editor.seek(saved.sequence.length)
+        blocked("\u{F703}", because: "at the end")
+        precondition(press("\u{F702}", .shift) && editor.frame == saved.sequence.length - 30)
         editor.seek(0)
-        precondition(press("\u{F703}", .shift) && !editor.playing && editor.frame == 30)
+        blocked("\u{F702}", because: "at the start")
+        precondition(press("\u{F703}", [.shift, .function, .numericPad], repeating: true) && !editor.playing && editor.frame == 30)
+        precondition(editor.shortcutNotice == nil && !press("\u{F702}", .option))
         precondition(press("\u{F702}") && editor.frame == 29)
+        editor.selection = nil
+        blocked("\u{7f}", because: "Select a clip")
         editor.selection = saved.sequence.clips[1].id
+        precondition(editor.shortcutNotice == nil)
         editor.seek(15)
-        precondition(!press("q") && !press("w"))
+        blocked("q", because: "inside")
+        blocked("w", because: "inside")
+        blocked("K", [.shift, .command], because: "⇧⌘K")
         editor.seek(18)
+        precondition(editor.canCut && editor.shortcutNotice == nil)
         editor.trimPending = true
-        precondition(!press("\u{7f}") && !press("q"))
+        blocked("\u{7f}", because: "Apply timing")
+        blocked("q", because: "Apply timing")
         editor.trimPending = false
+        precondition(editor.shortcutNotice == nil)
+        editor.adjusting = true
+        blocked("w", because: "slider")
+        editor.adjusting = false
+        precondition(editor.shortcutNotice == nil)
+        editor.busy = "Saving"
+        blocked("q", because: "Wait")
+        editor.busy = ""
+        precondition(editor.shortcutNotice == nil)
         editor.modal = .title
         precondition(!press(" ") && !press("w"))
         editor.modal = nil
-        precondition(!press("q", .command) && !press("\u{7f}", repeating: true))
+        _ = NSApplication.shared
+        for responder: NSResponder in [NSTextView(), NSTextField(), NSSlider()] {
+            precondition(!editor.handleShortcut(key("q"), firstResponder: responder))
+            precondition(!editor.handleShortcut(key("K", [.shift, .command]), firstResponder: responder))
+            precondition(!editor.handleShortcut(key("\u{F703}"), firstResponder: responder))
+        }
+        precondition(!press("q", .function) && !press("q", .command) && !press("K", .shift) && !press("b", .command))
+        precondition(press("\u{7f}", repeating: true) && press("q", repeating: true))
+        precondition(editor.busy.isEmpty && editor.frame == 18 && editor.shortcutNotice == nil)
+        let unchanged = try JSONDecoder().decode(Project.self, from: await command(["show"]))
+        precondition(unchanged.revision == saved.revision)
+        print("Conflicts, cancel, persisted bindings, focus guards, repeats and blocked commands preserved the edit.")
         precondition(press("q"))
         try await waitForEdit()
         precondition(editor.selected?.inFrame == 21 && editor.frame == 15)
         precondition(editor.project?.sequence.clips.last?.startFrame == 24)
+        loadingEditor.selection = saved.sequence.clips[1].id
+        loadingEditor.seek(18)
+        precondition(loadingEditor.handleShortcut(key("K", [.shift, .command])))
+        try await waitForRejection("Conflict: Revision \(saved.revision) is out of date.", on: loadingEditor)
+        precondition(loadingEditor.project?.revision == saved.revision + 1 && loadingEditor.selected?.inFrame == 21)
+        print("A stale rebound Split surfaced the CLI conflict and reloaded the winning trim without retrying.")
         editor.seek(20)
         precondition(press("w"))
         try await waitForEdit()
@@ -164,7 +257,7 @@ struct Check {
         try await waitForEdit()
         precondition(editor.selected?.inFrame == 12 && editor.selected?.startFrame == 15 && editor.selected?.end == 45)
         editor.seek(27)
-        editor.cut(.split)
+        precondition(!press("b", .command) && press("K", [.shift, .command]))
         try await waitForEdit()
         precondition(editor.selected?.startFrame == 27 && editor.selected?.inFrame == 24)
         precondition(press("\u{7f}"))
@@ -178,19 +271,42 @@ struct Check {
         try await waitForEdit()
         precondition(!editor.trimPending && editor.selected?.inFrame == 13)
         print("Rejected timing stayed pending until the corrected edit saved.")
-        editor.exportMovie()
+        precondition(press("e", .command))
         try await waitForEdit()
         precondition(editor.exported?.deletingLastPathComponent().lastPathComponent == "Final Edits")
+        editor.modal = .shortcuts
+        try editor.saveShortcuts(ShortcutDraft().keys)
+        let reset = Editor(preferences: preferences)
+        precondition(reset.shortcuts == Shortcuts() && editor.shortcuts == reset.shortcuts)
+        let afterReset = try JSONDecoder().decode(Project.self, from: await command(["show"]))
+        precondition(afterReset.revision == editor.project?.revision && !editor.handleShortcut(key("K", [.shift, .command])))
+        let duplicate = try JSONEncoder().encode([EditorAction.split: KeyChord("q")])
+        preferences.set(duplicate, forKey: "keyboardShortcuts.v1")
+        let recovered = Editor(preferences: preferences)
+        precondition(recovered.shortcuts == Shortcuts() && recovered.problem?.contains("same shortcut") == true)
         print("Frame stepping, protected inputs, video and audio trims, split, delete and export passed.")
 
         let name = "mix"
         editor.run(["new", name, "--shape", "square"], "Creating project")
         try await waitForEdit()
         precondition(editor.project?.name == name && editor.project?.cuts.isEmpty == true && editor.preview == nil)
+        blocked(" ", because: "Add a clip")
+        blocked("e", .command, because: "video clip")
         editor.run(["import", name, library.appending(path: "blue.mp4").path, "--rev", "0", "--actor", "Editor"], "Importing")
         try await waitForEdit()
         let imported = try JSONDecoder().decode(Project.self, from: await command(["show"]))
         precondition(imported.name == name && imported.cuts.first?.frames == 30 && imported.revision == 1)
+        let media = try imported.file(imported.cuts[0].file)
+        let held = media.appendingPathExtension("held")
+        try FileManager.default.moveItem(at: media, to: held)
+        editor.refresh(force: true)
+        blocked("e", .command, because: "Missing media: blue")
+        editor.refresh()
+        try FileManager.default.moveItem(at: held, to: media)
+        precondition(editor.shortcutNotice?.contains("Missing media: blue") == true && !editor.readyForCommand)
+        editor.refresh()
+        precondition(editor.shortcutNotice == nil && editor.readyForCommand && editor.project?.revision == imported.revision)
+        print("Sync stayed paused across unchanged project reads until the missing media returned.")
         editor.run(["import", name, try shortSound().path, "--rev", "1", "--actor", "Editor"], "Importing")
         try await waitForEdit()
         guard let sound = editor.project?.cuts.last, sound.audioOnly else { throw Problem("Missing short sound") }
@@ -206,6 +322,30 @@ struct Check {
         _ = try await playbackTime(after: 0.05)
         editor.pause()
         print("Replayed a 0.42-second audio-only timeline ending between frame boundaries.")
+
+        let failed = AVPlayerItem(url: held)
+        editor.preview = Preview(item: failed, sound: [:])
+        editor.player.replaceCurrentItem(with: failed)
+        for _ in 0..<200 where failed.status == .unknown { try await Task.sleep(for: .milliseconds(25)) }
+        editor.tick()
+        precondition(failed.status == .failed && editor.problem != nil)
+        editor.problem = nil
+        blocked(" ", because: "reopen")
+        editor.run(["select", name], "Opening")
+        try await waitForEdit()
+        precondition(editor.preview?.item !== failed && editor.shortcutNotice == nil && press(" "))
+        _ = try await playbackTime(after: 0.05)
+        editor.pause()
+        print("Reopening the same project rebuilt a failed player item and restored playback.")
+
+        guard let audio = editor.selected else { throw Problem("Expected the short sound.") }
+        editor.edit("add", ["source": imported.cuts[0].id])
+        try await waitForEdit()
+        editor.edit("move", ["id": audio.id, "start": 30])
+        try await waitForEdit()
+        editor.seek(30)
+        precondition(editor.selected?.startFrame == editor.frame && editor.frame == editor.project?.sequence.length)
+        blocked("b", .command, because: "Move it earlier")
 
         // Process decomposes accented arguments on macOS. Cover the CLI's precomposed spelling too.
         precondition(["Été", "Zebra", "mix"].sorted(by: Project.namePrecedes) == ["mix", "Zebra", "Été"])

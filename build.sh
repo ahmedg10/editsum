@@ -12,7 +12,7 @@ tmp="$(mktemp -d)"
 trap 'rm -rf -- "$tmp"' EXIT
 bundle="$tmp/Editsum.app"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
-swiftc -swift-version 6 -target arm64-apple-macosx14.0 -parse-as-library -O Project.swift VideoEdit.swift -o "$bundle/Contents/MacOS/VideoEdit"
+swiftc -swift-version 6 -target arm64-apple-macosx14.0 -parse-as-library -O Project.swift Shortcuts.swift VideoEdit.swift -o "$bundle/Contents/MacOS/VideoEdit"
 "$python" -B icon.py "$tmp/VideoEdit.iconset"
 iconutil -c icns "$tmp/VideoEdit.iconset" -o "$bundle/Contents/Resources/VideoEdit.icns"
 cp Info.plist "$bundle/Contents/"

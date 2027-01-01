@@ -43,6 +43,17 @@ to append video or place audio at the playhead. Drag on the ruler, then trim
 or split the selected clip. **Export MP4** writes a new file to **Final Edits**.
 **Help → Editsum Guide** opens the [offline guide](Guide.html).
 
+Choose **Editsum → Keyboard Shortcuts** (⌘,) or **Shortcuts** in the bottom
+bar. Select a binding, press the new keys, then **Save**. Esc stops recording;
+**Cancel** discards all changes. **Restore Defaults** also takes effect on
+Save. These preferences apply to all projects on this Mac, outside project
+history.
+
+Conflicts appear beside the key. If an editor command cannot run, check the
+bottom bar for the reason and next step. Text fields, sliders and sheets keep
+their own keyboard controls. Only frame and second steps repeat. Editsum
+cannot diagnose a combination that macOS intercepts before it reaches the app.
+
 The app checks for saved edits about every 350 ms and on activation. It waits
 while you adjust volume, edit timing or use a sheet. If another edit wins,
 review the refreshed project before trying again. Volume and mute update the
@@ -56,13 +67,14 @@ To test the native editor and CLI together without using your projects:
 ```sh
 work=$(mktemp -d)
 swiftc -swift-version 6 -target arm64-apple-macosx14.0 -D SYNC_CHECK \
-  -parse-as-library Project.swift Check.swift -o "$work/sync-check"
+  -parse-as-library Project.swift Shortcuts.swift Check.swift -o "$work/sync-check"
 python3 -B check.py "$work/sync-check"
 codesign --verify --strict --deep ./Editsum.app
 ```
 
-The runner uses generated media in the check's temporary home. It exercises
-playback, delayed video, edits in both directions, stale saves and export.
+The runner uses generated media in the check's temporary home and isolated
+shortcut preferences. It exercises rebinding, blocked commands, playback,
+delayed video, edits in both directions, stale saves and export.
 
 ## Make a one-second movie
 
