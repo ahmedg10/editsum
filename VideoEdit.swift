@@ -315,9 +315,9 @@ struct Inspector: View {
     @State private var first = ""
     @State private var last = ""
     func reset() {
-        first = String(row.inFrame)
-        last = String(row.outFrame)
-        start = String(row.startFrame)
+        first = frameFormat.format(row.inFrame)
+        last = frameFormat.format(row.outFrame)
+        start = frameFormat.format(row.startFrame)
         volume = Double(row.percent)
         editor.trimPending = false
     }
@@ -328,7 +328,8 @@ struct Inspector: View {
             // Keep even a partially typed number pending before focus can leave the field.
             TextField(label, text: Binding(get: { value.wrappedValue }, set: {
                 value.wrappedValue = $0
-                editor.trimPending = first != String(row.inFrame) || last != String(row.outFrame) || start != String(row.startFrame)
+                editor.trimPending = frameNumber(first) != row.inFrame || frameNumber(last) != row.outFrame ||
+                    frameNumber(start) != row.startFrame
             })).labelsHidden().multilineTextAlignment(.trailing).frame(width: 86)
         }
     }
@@ -372,8 +373,8 @@ struct Inspector: View {
                     HStack {
                         Button("Cancel") { reset(); editor.refresh() }
                         Button("Apply timing") {
-                            guard let first = Int(first), let last = Int(last), let start = Int(start) else {
-                                editor.problem = "Enter whole frame numbers or choose Cancel to restore the saved timing."
+                            guard let first = frameNumber(first), let last = frameNumber(last), let start = frameNumber(start) else {
+                                editor.problem = "Enter frame numbers using digits only, or choose Cancel to restore the saved timing."
                                 return
                             }
                             editor.edit("trim", ["id": row.id, "inFrame": first, "outFrame": last, "start": start])

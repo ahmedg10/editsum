@@ -89,6 +89,13 @@ func clock(_ frame: Int) -> String {
     String(format: "%02d:%02d:%02d", frame / 1800, frame / 30 % 60, frame % 30)
 }
 
+let frameFormat = IntegerFormatStyle<Int>.number.grouping(.never)
+func frameNumber(_ text: String) -> Int? {
+    // Even strict number parsing accepts a numeric prefix of malformed input.
+    guard !text.isEmpty, text.unicodeScalars.allSatisfy(CharacterSet.decimalDigits.contains) else { return nil }
+    return try? Int(text, format: frameFormat, lenient: false)
+}
+
 @MainActor
 struct Preview {
     let item: AVPlayerItem

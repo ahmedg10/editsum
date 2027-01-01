@@ -265,6 +265,8 @@ struct Check {
         precondition(press("\u{7f}"))
         try await waitForEdit()
         precondition(editor.project?.sequence.audio.count == 1 && editor.selected?.end == 27)
+        precondition(frameNumber("١٢") == 12 && frameNumber("۱۲") == 12)
+        for draft in ["", "12x", "2.5", "1,000"] { precondition(frameNumber(draft) == nil) }
         editor.trimPending = true
         editor.edit("trim", ["id": id, "inFrame": 24, "outFrame": 24])
         try await waitForRejection("Out frame")
