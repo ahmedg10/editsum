@@ -13,7 +13,7 @@ struct VideoEdit: App {
                     editor.refresh()
                     guard keyMonitor == nil else { return }
                     keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [editor] event in
-                        guard let window = event.window, window.isKeyWindow, window.isMainWindow,
+                        guard let window = event.window ?? NSApp.keyWindow, window.isKeyWindow, window.isMainWindow,
                               window.attachedSheet == nil, NSApp.modalWindow == nil
                         else { return event }
                         return editor.handleShortcut(event, firstResponder: window.firstResponder) ? nil : event
@@ -72,6 +72,7 @@ extension Editor {
 
 struct Workspace: View {
     @Bindable var editor: Editor
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
         VStack(spacing: 0) {
             if let project = editor.project {
@@ -86,7 +87,8 @@ struct Workspace: View {
                                 .id("\(project.name):\(row.id):\(project.revision)")
                         } else {
                             ContentUnavailableView("No clip selected", systemImage: "slider.horizontal.3",
-                                description: Text("Add a clip from the library to trim it or change its volume."))
+                                description: Text(project.sequence.all.isEmpty
+                                    ? "Add a clip from the library to begin." : "Select a clip on the timeline."))
                         }
                     }
                     .frame(width: 248).frame(maxHeight: .infinity)
@@ -114,14 +116,21 @@ struct Workspace: View {
                     Label(warning, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                 } else if editor.pendingUpdate {
                     Label("New edit waiting · Finish or cancel your current edit to refresh", systemImage: "arrow.triangle.2.circlepath")
-                } else if !editor.busy.isEmpty {
-                    ProgressView().controlSize(.small)
-                    Text(editor.busy)
-                } else if let project = editor.project {
-                    Label("Saved on Mac · r\(project.revision)", systemImage: "checkmark.circle")
-                    if let change = project.lastEdit {
-                        Text("\(change.actor): \(change.summary)").lineLimit(1).foregroundStyle(.secondary)
+                } else {
+                    if !editor.busy.isEmpty {
+                        ProgressView().controlSize(.small)
+                        Text(editor.busy)
+                    } else if let project = editor.project {
+                        Label("Saved on Mac · r\(project.revision)", systemImage: "checkmark.circle")
                     }
+                    ZStack {
+                        if editor.busy.isEmpty, let change = editor.project?.lastEdit {
+                            Text("\(change.actor): \(change.summary)").lineLimit(1).foregroundStyle(.secondary)
+                                .transition(.opacity)
+                        }
+                    }
+                    .animation(!reduceMotion && editor.pointerRemovalRevision != nil
+                        ? .timingCurve(0.23, 1, 0.32, 1, duration: 0.16) : nil, value: editor.pointerRemovalRevision)
                 }
                 Spacer()
                 if let exported = editor.exported, editor.shortcutNotice == nil {
@@ -234,7 +243,7 @@ struct Bin: View {
                                 }
                                 Spacer(minLength: 0)
                                 Button {
-                                    editor.edit("add", ["source": source.id, "start": editor.frame], select: true)
+                                    editor.edit("add", ["source": source.id, "start": editor.frame], after: .select)
                                 } label: { Image(systemName: "plus.circle").font(.title3) }
                                 .buttonStyle(.plain)
                                 .accessibilityLabel("Add \(source.label)")
@@ -302,23 +311,26 @@ struct Inspector: View {
     let row: Clip
     let source: Source
     @State private var volume = 100.0
-    @State private var start = 0
-    @State private var first = 0
-    @State private var last = 0
+    @State private var start = ""
+    @State private var first = ""
+    @State private var last = ""
     func reset() {
-        first = row.inFrame
-        last = row.outFrame
-        start = row.startFrame
+        first = frameFormat.format(row.inFrame)
+        last = frameFormat.format(row.outFrame)
+        start = frameFormat.format(row.startFrame)
         volume = Double(row.percent)
         editor.trimPending = false
     }
-    func input(_ label: String, _ value: Binding<Int>) -> some View {
+    func input(_ label: String, _ value: Binding<String>) -> some View {
         HStack {
             Text(label)
             Spacer()
-            TextField(label, value: value, format: .number.grouping(.never))
-                .labelsHidden().multilineTextAlignment(.trailing).frame(width: 86)
-                .onChange(of: value.wrappedValue) { editor.trimPending = first != row.inFrame || last != row.outFrame || start != row.startFrame }
+            // Keep even a partially typed number pending before focus can leave the field.
+            TextField(label, text: Binding(get: { value.wrappedValue }, set: {
+                value.wrappedValue = $0
+                editor.trimPending = frameNumber(first) != row.inFrame || frameNumber(last) != row.outFrame ||
+                    frameNumber(start) != row.startFrame
+            })).labelsHidden().multilineTextAlignment(.trailing).frame(width: 86)
         }
     }
     var body: some View {
@@ -357,9 +369,14 @@ struct Inspector: View {
                 input("In", $first)
                 input("Out", $last)
                 if editor.trimPending {
+                    Text("Apply timing or choose Cancel before changing clips.").font(.callout).foregroundStyle(.secondary)
                     HStack {
                         Button("Cancel") { reset(); editor.refresh() }
                         Button("Apply timing") {
+                            guard let first = frameNumber(first), let last = frameNumber(last), let start = frameNumber(start) else {
+                                editor.problem = "Enter frame numbers using digits only, or choose Cancel to restore the saved timing."
+                                return
+                            }
                             editor.edit("trim", ["id": row.id, "inFrame": first, "outFrame": last, "start": start])
                         }.buttonStyle(.borderedProminent)
                     }
@@ -372,8 +389,10 @@ struct Inspector: View {
                 Divider()
                 Button("Save as new clip…", systemImage: "plus.rectangle.on.rectangle") { editor.modal = .clip }
                     .disabled(editor.trimPending)
-                Button("Remove from timeline", systemImage: "minus.circle") { editor.edit("remove", ["id": row.id]) }
-                    .disabled(editor.trimPending).help("Remove this placement, keeping the source (\(editor.shortcuts[.remove].description))")
+                Button("Remove from timeline", systemImage: "minus.circle") {
+                    editor.removeSelected(pointer: NSApp.currentEvent?.type == .leftMouseUp)
+                }
+                .disabled(editor.trimPending).help("Remove this placement, keeping the source (\(editor.shortcuts[.remove].description))")
             }.padding(16)
         }
         .onAppear { reset() }
@@ -407,8 +426,7 @@ struct Timeline: View {
         let src = project.source(row)
         let width = max(1, CGFloat(row.length) * scale)
         return Button {
-            editor.selection = row.id
-            editor.seek(row.startFrame)
+            editor.selectClip(row, in: NSApp.currentEvent?.window ?? NSApp.keyWindow)
         } label: {
             ZStack(alignment: .leading) {
                 Rectangle().fill(selected ? Color.accentColor : Color.secondary.opacity(0.18))
@@ -424,6 +442,7 @@ struct Timeline: View {
                     .frame(width: width, alignment: .leading).foregroundStyle(selected ? .white : Color.primary)
                     .offset(y: src?.hasAudio == true ? -9 : 0)
             }.frame(width: width, height: 44, alignment: .leading).clipShape(.rect(cornerRadius: 5))
+                .contentShape(Rectangle())
         }.buttonStyle(.plain).help("\(src?.label ?? row.cut) · \(clock(row.startFrame)) – \(clock(row.end))")
         .offset(x: CGFloat(row.startFrame) * scale)
     }
@@ -435,9 +454,9 @@ struct Timeline: View {
                 Spacer()
                 if let row = editor.selected {
                     if let index {
-                        Button("Earlier", systemImage: "arrow.left") { editor.edit("move", ["id":row.id, "index":index-1], select: true) }
+                        Button("Earlier", systemImage: "arrow.left") { editor.edit("move", ["id":row.id, "index":index-1], after: .select) }
                             .disabled(index == 0)
-                        Button("Later", systemImage: "arrow.right") { editor.edit("move", ["id":row.id, "index":index+1], select: true) }
+                        Button("Later", systemImage: "arrow.right") { editor.edit("move", ["id":row.id, "index":index+1], after: .select) }
                             .disabled(index == seq.clips.count-1)
                     } else {
                         Button("Start at playhead") { editor.edit("move", ["id":row.id, "start":editor.frame]) }

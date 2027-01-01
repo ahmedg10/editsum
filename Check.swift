@@ -43,10 +43,11 @@ struct Check {
         return url
     }
 
-    @MainActor static func key(_ text: String, _ flags: NSEvent.ModifierFlags = [], repeating: Bool = false) -> NSEvent {
+    @MainActor static func key(_ text: String, _ flags: NSEvent.ModifierFlags = [],
+                               repeating: Bool = false, code: UInt16 = 0) -> NSEvent {
         guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
             timestamp: 0, windowNumber: 0, context: nil, characters: text,
-            charactersIgnoringModifiers: text, isARepeat: repeating, keyCode: text == "\u{1b}" ? 53 : 0)
+            charactersIgnoringModifiers: text, isARepeat: repeating, keyCode: text == "\u{1b}" ? 53 : code)
         else { preconditionFailure("Cannot construct key event") }
         return event
     }
@@ -222,13 +223,14 @@ struct Check {
         editor.busy = ""
         precondition(editor.shortcutNotice == nil)
         editor.modal = .title
-        precondition(!press(" ") && !press("w"))
+        precondition(!press(" ") && !press("w") && !press("\u{7f}"))
         editor.modal = nil
         _ = NSApplication.shared
         for responder: NSResponder in [NSTextView(), NSTextField(), NSSlider()] {
             precondition(!editor.handleShortcut(key("q"), firstResponder: responder))
             precondition(!editor.handleShortcut(key("K", [.shift, .command]), firstResponder: responder))
             precondition(!editor.handleShortcut(key("\u{F703}"), firstResponder: responder))
+            precondition(!editor.handleShortcut(key("\u{7f}"), firstResponder: responder))
         }
         precondition(!press("q", .function) && !press("q", .command) && !press("K", .shift) && !press("b", .command))
         precondition(press("\u{7f}", repeating: true) && press("q", repeating: true))
@@ -263,6 +265,8 @@ struct Check {
         precondition(press("\u{7f}"))
         try await waitForEdit()
         precondition(editor.project?.sequence.audio.count == 1 && editor.selected?.end == 27)
+        precondition(frameNumber("١٢") == 12 && frameNumber("۱۲") == 12)
+        for draft in ["", "12x", "2.5", "1,000"] { precondition(frameNumber(draft) == nil) }
         editor.trimPending = true
         editor.edit("trim", ["id": id, "inFrame": 24, "outFrame": 24])
         try await waitForRejection("Out frame")
@@ -346,6 +350,88 @@ struct Check {
         editor.seek(30)
         precondition(editor.selected?.startFrame == editor.frame && editor.frame == editor.project?.sequence.length)
         blocked("b", .command, because: "Move it earlier")
+
+        for _ in 0..<2 {
+            editor.edit("add", ["source": imported.cuts[0].id])
+            try await waitForEdit()
+        }
+        guard let timeline = editor.project else { throw Problem("Missing deletion fixture") }
+        let clips = timeline.sequence.clips
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 80),
+                              styleMask: .borderless, backing: .buffered, defer: true)
+        let field = NSTextView(frame: window.contentLayoutRect)
+        window.contentView = field
+        precondition(window.makeFirstResponder(field))
+        let delete = key("", code: 51), forward = key("", .function, code: 117)
+        precondition(!editor.handleShortcut(delete, firstResponder: window.firstResponder))
+        editor.trimPending = true
+        editor.selectClip(clips[1], in: window)
+        editor.removeSelected(pointer: true)
+        precondition(editor.selection == audio.id && editor.trimPending && window.firstResponder === field)
+        precondition(editor.busy.isEmpty && editor.shortcutNotice?.contains("Apply timing") == true)
+        editor.trimPending = false
+        editor.selectClip(clips[1], in: window)
+        precondition(window.firstResponder !== field && editor.selection == clips[1].id && editor.frame == 30)
+        editor.seek(35)
+
+        let gain = #"{"id":"\#(audio.id)","percent":55}"#
+        _ = try await command(["edit", name, "volume", gain, "--rev", "\(timeline.revision)"])
+        editor.removeSelected(pointer: true)
+        try await waitForRejection("Conflict: Revision \(timeline.revision) is out of date.")
+        precondition(editor.project?.revision == timeline.revision + 1 && editor.pointerRemovalRevision == nil)
+        precondition(editor.project?.sequence.clips.map(\.id) == clips.map(\.id) && editor.selection == clips[1].id)
+        precondition(editor.project?.sequence.audio.first?.percent == 55)
+        loadingEditor.refresh()
+        try await waitForEdit(loadingEditor)
+        loadingEditor.selection = clips[1].id
+
+        precondition(editor.handleShortcut(delete, firstResponder: window.firstResponder))
+        try await waitForEdit()
+        precondition(editor.project?.sequence.clips.map(\.id) == [clips[0].id, clips[2].id])
+        precondition(editor.selection == clips[2].id && editor.frame == 30 && editor.pointerRemovalRevision == nil)
+        precondition(press("\u{7f}", repeating: true) && editor.busy.isEmpty)
+        editor.removeSelected(pointer: true)
+        try await waitForEdit()
+        precondition(editor.selection == clips[0].id && editor.frame == 0)
+        precondition(editor.pointerRemovalRevision == timeline.revision + 3)
+        loadingEditor.refresh()
+        try await waitForEdit(loadingEditor)
+        precondition(loadingEditor.selection == nil && loadingEditor.pointerRemovalRevision == nil)
+
+        var rebound = editor.shortcuts
+        try rebound.assign(KeyChord("d", .option), to: .remove)
+        try editor.saveShortcuts(rebound)
+        precondition(!editor.handleShortcut(delete) && !editor.handleShortcut(forward) && !press("\u{7f}"))
+        precondition(press("d", .option))
+        try await waitForEdit()
+        precondition(press("d", .option, repeating: true) && editor.busy.isEmpty && editor.shortcutNotice == nil)
+        precondition(editor.selection == nil && editor.pointerRemovalRevision == nil)
+        blocked("d", .option, because: "Select a clip")
+        let remaining = try JSONDecoder().decode(Project.self, from: await command(["show"]))
+        precondition(remaining.sequence.clips.isEmpty && remaining.sequence.audio.map(\.id) == [audio.id])
+        precondition(remaining.sequence.audio.first?.percent == 55 && remaining.cuts.map(\.id) == timeline.cuts.map(\.id))
+        try editor.saveShortcuts(Shortcuts())
+
+        let addSound = #"{"source":"\#(sound.id)"}"#
+        _ = try await command(["edit", name, "add", addSound, "--rev", "\(remaining.revision)"])
+        editor.refresh()
+        try await waitForEdit()
+        precondition(editor.selection == nil && editor.project?.sequence.audio.count == 2)
+        let slider = NSSlider()
+        window.contentView = slider
+        precondition(window.makeFirstResponder(slider) && window.firstResponder === slider)
+        precondition(!editor.handleShortcut(forward, firstResponder: window.firstResponder))
+        editor.selectClip(remaining.sequence.audio[0], in: window)
+        precondition(editor.selection == audio.id && editor.handleShortcut(forward, firstResponder: window.firstResponder))
+        try await waitForEdit()
+        precondition(editor.project?.sequence.audio.count == 1 && editor.selected?.id != audio.id && editor.selected?.startFrame == 0)
+        precondition(press("\u{F728}", .function))
+        try await waitForEdit()
+        precondition(editor.project?.sequence.all.isEmpty == true && editor.selection == nil && editor.preview == nil)
+        editor.edit("restore", ["revision": timeline.revision + 1])
+        try await waitForEdit()
+        precondition(editor.project?.sequence.clips.map(\.id) == clips.map(\.id) && editor.selected?.id == audio.id)
+        print("Clip focus, stale removal, Delete, Forward Delete, remapping, same-track selection and History passed.")
 
         // Process decomposes accented arguments on macOS. Cover the CLI's precomposed spelling too.
         precondition(["Été", "Zebra", "mix"].sorted(by: Project.namePrecedes) == ["mix", "Zebra", "Été"])

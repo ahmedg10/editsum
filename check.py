@@ -160,6 +160,11 @@ def main(home):
         assert saved["lastEdit"]["actor"] == "Editor" and p.find(saved, a)[2]["volume"] == .65
         final = next(finals.glob(f'edit-r{saved["revision"]}-*.mp4'))
         assert media.inspect(final)["frames"] == 50 and media.inspect(movie)["frames"] == 57
+        mix = p.load("mix")
+        assert len(mix["cuts"]) == 2 and len(mix["sequence"]["clips"]) == 3
+        assert [row["volume"] for row in mix["sequence"]["audio"]] == [.55]
+        for cut, original in zip(mix["cuts"], (video, root/"short.wav")):
+            assert (root/"mix"/cut["file"]).read_bytes() == original.read_bytes()
     if (root/name.lower()).is_dir():
         run("new", "Alpha")
         run("select", name.lower())
