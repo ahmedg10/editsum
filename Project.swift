@@ -2,6 +2,7 @@ import Foundation
 import AppKit
 import AVFoundation
 import Observation
+import UniformTypeIdentifiers
 
 struct Source: Decodable, Identifiable {
     let id, label, file: String
@@ -200,44 +201,68 @@ func command(_ args: [String]) async throws -> Data {
     let result = try pipe.fileHandleForReading.readToEnd() ?? Data()
     process.waitUntilExit()
     guard process.terminationStatus == 0 else {
-        throw Problem(String(decoding: result, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
+        let detail = String(decoding: result, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        let reason = detail.isEmpty ? "Editor command failed (status \(process.terminationStatus))." : detail
+        throw Problem(process.terminationStatus == 3 ? "\(reason)\nEditsum didn’t retry the command." : reason)
     }
     return result
 }
 
 @Observable @MainActor
 final class Editor {
+    private let preferences: UserDefaults
+    private(set) var shortcuts = Shortcuts()
+    var blockedShortcut: EditorAction?
+
+    init(preferences: UserDefaults = .standard) {
+        self.preferences = preferences
+        do { shortcuts = try Shortcuts.load(from: preferences) }
+        catch { problem = "Using default keyboard shortcuts. \(error.localizedDescription) Save in Keyboard Shortcuts to replace them." }
+    }
+
+    func saveShortcuts(_ keys: Shortcuts) throws {
+        try keys.save(to: preferences)
+        shortcuts = keys
+        modal = nil
+    }
+
     var projects = [String]()
     var project: Project?
-    var selection: String?
+    var selection: String? { didSet { blockedShortcut = nil } }
     var selected: Clip? { project?.sequence.all.first { $0.id == selection } }
-    var readyForCommand: Bool {
-        busy.isEmpty && !adjusting && !trimPending && modal == nil && problem == nil && syncProblem == nil
+    private var panelBlock: String? {
+        if !busy.isEmpty { return "\(busy) in progress. Wait for it to finish, then try again." }
+        if trimPending { return "Timing has unsaved changes. Choose Apply timing or Cancel first." }
+        if adjusting { return "Release the volume slider first." }
+        return nil
     }
+    var canOpenPanel: Bool { modal == nil && problem == nil && panelBlock == nil }
+    var readyForCommand: Bool { canOpenPanel && syncProblem == nil }
     var canCut: Bool {
         guard readyForCommand, let selected else { return false }
         return selected.startFrame < frame && frame < selected.end
     }
     var canExport: Bool { readyForCommand && project?.sequence.clips.isEmpty == false }
     var frame = 0
-    var busy = ""
-    var problem: String?
-    var syncProblem: String?
+    var busy = "" { didSet { blockedShortcut = nil } }
+    var problem: String? { didSet { blockedShortcut = nil } }
+    var syncProblem: String? { didSet { if oldValue != syncProblem { blockedShortcut = nil } } }
     var versions = [Revision]()
     var exported: URL?
-    var modal: Panel?
-    var adjusting = false
-    var trimPending = false
+    var modal: Panel? { didSet { blockedShortcut = nil } }
+    var adjusting = false { didSet { blockedShortcut = nil } }
+    var trimPending = false { didSet { if oldValue != trimPending { blockedShortcut = nil } } }
     var pendingUpdate = false
     var player = AVPlayer()
     var preview: Preview?
+    private var previewProblem: String?
     var playing = false
-    var loading = false
+    var loading = false { didSet { blockedShortcut = nil } }
     @ObservationIgnored private(set) var build: Task<Void, Never>?
     @ObservationIgnored private var bytes = Data()
     @ObservationIgnored private var failedItem: AVPlayerItem?
     enum Panel: String, Identifiable {
-        case new, title, clip, history
+        case new, title, clip, history, shortcuts
         var id: String { rawValue }
     }
 
@@ -306,10 +331,12 @@ final class Editor {
         playing = false
         loading = false
         preview = nil
+        previewProblem = nil
         player.replaceCurrentItem(with: nil)
     }
 
     func apply(_ updated: Project) {
+        blockedShortcut = nil
         let previous = project
         let switched = updated.name != previous?.name
         project = updated
@@ -344,7 +371,8 @@ final class Editor {
             } catch {
                 if !Task.isCancelled {
                     loading = false
-                    problem = "Preview: \(error.localizedDescription)"
+                    previewProblem = "Preview: \(error.localizedDescription)"
+                    if problem == nil { problem = previewProblem }
                 }
             }
         }
@@ -361,17 +389,19 @@ final class Editor {
     }
 
     func tick() {
-        if let item = player.currentItem, item.status == .failed, failedItem !== item {
+        if problem == nil, let item = player.currentItem, item.status == .failed, failedItem !== item {
             failedItem = item
             problem = item.error?.localizedDescription ?? "Preview could not play this media."
         }
         if playing {
             frame = playbackFrame
+            if let blockedShortcut, shortcutBlock(blockedShortcut) == nil { self.blockedShortcut = nil }
             if player.rate == 0 && player.timeControlStatus != .waitingToPlayAtSpecifiedRate { playing = false }
         }
     }
 
     func seek(_ position: Int) {
+        blockedShortcut = nil
         if playing {
             player.pause()
             playing = false
@@ -395,6 +425,7 @@ final class Editor {
 
     func toggle() {
         guard preview != nil else { return }
+        blockedShortcut = nil
         if playing { pause(); return }
         if frame >= (project?.sequence.length ?? 0) { seek(0) }
         player.play()
@@ -422,27 +453,76 @@ final class Editor {
         run(["export", project.name, "--rev", "\(project.revision)"], "Exporting r\(project.revision)")
     }
 
-    func handleTimelineKey(_ event: NSEvent) -> Bool {
-        guard readyForCommand, project != nil,
-              event.modifierFlags.isDisjoint(with: [.command, .control, .option]) else { return false }
-        let shift = event.modifierFlags.contains(.shift)
-        if event.specialKey == .leftArrow || event.specialKey == .rightArrow {
-            let distance = shift ? 30 : 1
-            step(event.specialKey == .leftArrow ? -distance : distance)
+    func importFile() {
+        guard let project else { return }
+        let picker = NSOpenPanel()
+        picker.title = "Copy media into \(project.name)"
+        picker.allowedContentTypes = [.movie, .audio, .image]
+        picker.canChooseDirectories = false
+        guard picker.runModal() == .OK, let url = picker.url else { return }
+        run(["import", project.name, url.path, "--rev", "\(project.revision)", "--actor", "Editor"], "Importing")
+    }
+
+    private func shortcutBlock(_ action: EditorAction) -> String? {
+        if action == .newProject { return panelBlock }
+        if let syncProblem { return "\(syncProblem) · Check the project files before trying again." }
+        if let panelBlock { return panelBlock }
+        guard let project else { return "Create or open a project first." }
+        let sequence = project.sequence
+        switch action {
+        case .newProject, .importMedia: return nil
+        case .export: return sequence.clips.isEmpty ? "Add a video clip before exporting." : nil
+        case .trimStart, .trimEnd, .split, .remove:
+            guard let selected else { return "Select a clip on the timeline first." }
+            if action == .remove { return nil }
+            if selected.length == 1 { return "This clip is one frame long. Extend it or select a longer clip." }
+            return canCut ? nil : "Move the playhead inside the selected clip, away from its edges."
+        case .play, .previousFrame, .nextFrame, .previousSecond, .nextSecond:
+            if sequence.length == 0 { return "Add a clip to the timeline first." }
+            if loading { return "Preview is loading. Try again when it’s ready." }
+            if preview == nil || player.currentItem?.status == .failed {
+                let detail = previewProblem ?? player.currentItem?.error?.localizedDescription ?? "Preview unavailable."
+                return "\(detail) Check the source media and reopen the project."
+            }
+            if !playing && (action == .previousFrame || action == .previousSecond) && frame == 0 {
+                return "Already at the start. Step forward instead."
+            }
+            if !playing && (action == .nextFrame || action == .nextSecond) && frame >= sequence.length {
+                return "Already at the end. Step back instead."
+            }
+            return nil
+        }
+    }
+
+    var shortcutNotice: String? {
+        guard let action = blockedShortcut, let reason = shortcutBlock(action) else { return nil }
+        return "\(shortcuts[action]) · \(reason)"
+    }
+
+    func handleShortcut(_ event: NSEvent, firstResponder: NSResponder? = nil) -> Bool {
+        guard modal == nil, problem == nil, !(firstResponder is NSText),
+              !(firstResponder is NSTextField), !(firstResponder is NSSlider),
+              let key = KeyChord(event), let action = shortcuts.action(for: key) else { return false }
+        if event.isARepeat && !action.repeats { return true }
+        if shortcutBlock(action) != nil {
+            blockedShortcut = action
             return true
         }
-        guard !shift, !event.isARepeat else { return false }
-        switch event.specialKey {
-        case .delete, .deleteForward, .backspace:
-            guard let selected else { return false }
-            edit("remove", ["id": selected.id])
-        default:
-            switch event.charactersIgnoringModifiers?.lowercased() {
-            case " ": toggle()
-            case "q" where canCut: cut(.trimStart)
-            case "w" where canCut: cut(.trimEnd)
-            default: return false
-            }
+        blockedShortcut = nil
+        switch action {
+        case .newProject: modal = .new
+        case .importMedia: importFile()
+        case .export: exportMovie()
+        case .play: toggle()
+        case .previousFrame: step(-1)
+        case .nextFrame: step(1)
+        case .previousSecond: step(-30)
+        case .nextSecond: step(30)
+        case .trimStart: cut(.trimStart)
+        case .trimEnd: cut(.trimEnd)
+        case .split: cut(.split)
+        case .remove:
+            if let selected { edit("remove", ["id": selected.id]) }
         }
         return true
     }

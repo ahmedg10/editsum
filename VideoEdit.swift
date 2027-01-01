@@ -1,6 +1,5 @@
 import SwiftUI
 import AVKit
-import UniformTypeIdentifiers
 
 @main
 struct VideoEdit: App {
@@ -15,11 +14,9 @@ struct VideoEdit: App {
                     guard keyMonitor == nil else { return }
                     keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [editor] event in
                         guard let window = event.window, window.isKeyWindow, window.isMainWindow,
-                              window.attachedSheet == nil, NSApp.modalWindow == nil,
-                              !(window.firstResponder is NSText), !(window.firstResponder is NSTextField),
-                              !(window.firstResponder is NSSlider)
+                              window.attachedSheet == nil, NSApp.modalWindow == nil
                         else { return event }
-                        return editor.handleTimelineKey(event) ? nil : event
+                        return editor.handleShortcut(event, firstResponder: window.firstResponder) ? nil : event
                     }
                 }
                 .onReceive(Timer.publish(every: 0.35, on: .main, in: .common).autoconnect()) { _ in editor.refresh() }
@@ -33,16 +30,21 @@ struct VideoEdit: App {
         }
         .defaultSize(width: 1260, height: 820)
         .commands {
+            CommandGroup(after: .appSettings) {
+                Button("Keyboard Shortcuts…") { editor.modal = .shortcuts }
+                    .keyboardShortcut(",").disabled(!editor.canOpenPanel)
+            }
+            // Show the bindings without registering a second route around the focus and repeat guards.
             CommandGroup(replacing: .newItem) {
-                Button("New Project…") { editor.modal = .new }.keyboardShortcut("n")
-                    .disabled(!editor.busy.isEmpty || editor.trimPending || editor.adjusting || editor.modal != nil)
-                Button("Import Media…") { editor.importFile() }.keyboardShortcut("i")
+                Button("New Project… (\(editor.shortcuts[.newProject].description))") { editor.modal = .new }
+                    .disabled(!editor.canOpenPanel)
+                Button("Import Media… (\(editor.shortcuts[.importMedia].description))") { editor.importFile() }
                     .disabled(editor.project == nil || !editor.readyForCommand)
-                Button("Export MP4 to Final Edits") { editor.exportMovie() }.keyboardShortcut("e")
+                Button("Export MP4 to Final Edits (\(editor.shortcuts[.export].description))") { editor.exportMovie() }
                     .disabled(!editor.canExport)
             }
             CommandGroup(after: .pasteboard) {
-                Button("Split at Playhead") { editor.cut(.split) }.keyboardShortcut("b")
+                Button("Split at Playhead (\(editor.shortcuts[.split].description))") { editor.cut(.split) }
                     .disabled(!editor.canCut)
             }
             CommandGroup(replacing: .help) {
@@ -53,16 +55,6 @@ struct VideoEdit: App {
 }
 
 extension Editor {
-    func importFile() {
-        guard let project else { return }
-        let picker = NSOpenPanel()
-        picker.title = "Copy media into \(project.name)"
-        picker.allowedContentTypes = [.movie, .audio, .image]
-        picker.canChooseDirectories = false
-        guard picker.runModal() == .OK, let url = picker.url else { return }
-        run(["import", project.name, url.path, "--rev", "\(project.revision)", "--actor", "Editor"], "Importing")
-    }
-
     func guide() {
         guard let url = Bundle.main.url(forResource: "Guide", withExtension: "html"),
               NSWorkspace.shared.open(url) else { problem = "Could not open the guide."; return }
@@ -109,14 +101,19 @@ struct Workspace: View {
                     Text("Create a local project, then add footage, titles and audio.")
                 } actions: {
                     Button("New project") { editor.modal = .new }.buttonStyle(.borderedProminent)
+                        .help("New project (\(editor.shortcuts[.newProject].description))")
                 }
             }
             Divider()
             HStack {
-                if editor.pendingUpdate {
-                    Label("New edit waiting · Finish or cancel your current edit to refresh", systemImage: "arrow.triangle.2.circlepath")
+                if let message = editor.shortcutNotice {
+                    ShortcutNotice(message: message).layoutPriority(1)
+                    Button("Dismiss shortcut message", systemImage: "xmark.circle.fill") { editor.blockedShortcut = nil }
+                        .labelStyle(.iconOnly).buttonStyle(.plain).help("Dismiss shortcut message")
                 } else if let warning = editor.syncProblem {
                     Label(warning, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                } else if editor.pendingUpdate {
+                    Label("New edit waiting · Finish or cancel your current edit to refresh", systemImage: "arrow.triangle.2.circlepath")
                 } else if !editor.busy.isEmpty {
                     ProgressView().controlSize(.small)
                     Text(editor.busy)
@@ -127,7 +124,7 @@ struct Workspace: View {
                     }
                 }
                 Spacer()
-                if let exported = editor.exported {
+                if let exported = editor.exported, editor.shortcutNotice == nil {
                     Button("Show \(exported.lastPathComponent)") {
                         NSWorkspace.shared.activateFileViewerSelecting([exported])
                     }.buttonStyle(.link)
@@ -136,8 +133,10 @@ struct Workspace: View {
                     Button("Final Edits", systemImage: "folder") { editor.showFinalEdits() }
                         .buttonStyle(.link).help("Open this project’s exported movies in Finder")
                 }
+                Button("Shortcuts", systemImage: "keyboard") { editor.modal = .shortcuts }
+                    .buttonStyle(.link).disabled(!editor.canOpenPanel).help("Keyboard Shortcuts (⌘,)")
                 Button("Guide") { editor.guide() }.buttonStyle(.link)
-            }.font(.callout).padding(.horizontal, 16).frame(height: 34)
+            }.font(.callout).padding(.horizontal, 16).frame(minHeight: 34)
         }
         .navigationTitle(editor.project?.name ?? "Editsum")
         .toolbar {
@@ -150,7 +149,7 @@ struct Workspace: View {
                         }
                     }
                     Divider()
-                    Button("New project…") { editor.modal = .new }
+                    Button("New project… (\(editor.shortcuts[.newProject].description))") { editor.modal = .new }
                     Button("Show in Finder") {
                         NSWorkspace.shared.open(library.appending(path: editor.project?.name ?? ""))
                     }
@@ -158,7 +157,8 @@ struct Workspace: View {
             }
             ToolbarItem {
                 Button("New project", systemImage: "plus") { editor.modal = .new }
-                    .disabled(!editor.busy.isEmpty || editor.trimPending)
+                    .disabled(!editor.canOpenPanel)
+                    .help("New project (\(editor.shortcuts[.newProject].description))")
             }
             if let project = editor.project {
                 ToolbarItem {
@@ -168,12 +168,13 @@ struct Workspace: View {
                 ToolbarItem {
                     Button("Export MP4", systemImage: "square.and.arrow.up") { editor.exportMovie() }
                         .labelStyle(.titleAndIcon).disabled(!editor.canExport)
-                        .help("Export a new movie to Final Edits (⌘E)")
+                        .help("Export a new movie to Final Edits (\(editor.shortcuts[.export].description))")
                 }
             }
         }
         .sheet(item: $editor.modal) { panel in
             if panel == .history { History(editor: editor) }
+            else if panel == .shortcuts { ShortcutSettings(editor: editor, draft: ShortcutDraft(keys: editor.shortcuts)) }
             else { Entry(editor: editor, panel: panel) }
         }
         .alert("Editsum", isPresented: Binding(get: { editor.problem != nil }, set: { if !$0 { editor.problem = nil } })) {
@@ -215,6 +216,7 @@ struct Bin: View {
                 Spacer()
                 Button("Title", systemImage: "textformat") { editor.modal = .title }
                 Button("Import", systemImage: "square.and.arrow.down") { editor.importFile() }
+                    .help("Import media (\(editor.shortcuts[.importMedia].description))")
             }.padding(.horizontal, 12).padding(.top, 16)
             if project.cuts.isEmpty {
                 ContentUnavailableView("No media yet", systemImage: "photo.on.rectangle",
@@ -269,12 +271,12 @@ struct Monitor: View {
                 Spacer()
                 Button("Start", systemImage: "backward.end.fill") { editor.seek(0) }
                 Button("Previous frame", systemImage: "backward.frame.fill") { editor.step(-1) }
-                    .help("Previous frame (←) or second (⇧←)")
+                    .help("Previous frame (\(editor.shortcuts[.previousFrame].description)) or second (\(editor.shortcuts[.previousSecond].description))")
                 Button(editor.playing ? "Pause" : "Play", systemImage: editor.playing ? "pause.fill" : "play.fill") {
                     editor.toggle()
-                }.font(.title2).help("Play or pause (Space)")
+                }.font(.title2).help("Play or pause (\(editor.shortcuts[.play].description))")
                 Button("Next frame", systemImage: "forward.frame.fill") { editor.step(1) }
-                    .help("Next frame (→) or second (⇧→)")
+                    .help("Next frame (\(editor.shortcuts[.nextFrame].description)) or second (\(editor.shortcuts[.nextSecond].description))")
                 Spacer()
                 Text(clock(project.sequence.length)).monospacedDigit().foregroundStyle(.secondary).frame(width: 80)
             }.labelStyle(.iconOnly).buttonStyle(.plain).padding(.bottom, 10).disabled(editor.preview == nil)
@@ -371,7 +373,7 @@ struct Inspector: View {
                 Button("Save as new clip…", systemImage: "plus.rectangle.on.rectangle") { editor.modal = .clip }
                     .disabled(editor.trimPending)
                 Button("Remove from timeline", systemImage: "minus.circle") { editor.edit("remove", ["id": row.id]) }
-                    .disabled(editor.trimPending).help("Remove this placement, keeping the source (Delete)")
+                    .disabled(editor.trimPending).help("Remove this placement, keeping the source (\(editor.shortcuts[.remove].description))")
             }.padding(16)
         }
         .onAppear { reset() }
@@ -441,12 +443,12 @@ struct Timeline: View {
                         Button("Start at playhead") { editor.edit("move", ["id":row.id, "start":editor.frame]) }
                     }
                     Group {
-                        Button("Trim start (Q)") { editor.cut(.trimStart) }
+                        Button("Trim start (\(editor.shortcuts[.trimStart].description))") { editor.cut(.trimStart) }
                             .help("Remove everything before the playhead in the selected clip")
-                        Button("Trim end (W)") { editor.cut(.trimEnd) }
+                        Button("Trim end (\(editor.shortcuts[.trimEnd].description))") { editor.cut(.trimEnd) }
                             .help("Remove the playhead frame and everything after it in the selected clip")
                         Button("Split", systemImage: "scissors") { editor.cut(.split) }
-                            .help("Split the selected clip at the playhead (⌘B)")
+                            .help("Split the selected clip at the playhead (\(editor.shortcuts[.split].description))")
                     }.disabled(!editor.canCut)
                 }
             }
