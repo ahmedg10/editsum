@@ -256,6 +256,7 @@ final class Editor {
     var player = AVPlayer()
     var preview: Preview?
     private var previewProblem: String?
+    private var canReusePreview: Bool { loading || (preview != nil && preview?.item.status != .failed) }
     var playing = false
     var loading = false { didSet { blockedShortcut = nil } }
     @ObservationIgnored private(set) var build: Task<Void, Never>?
@@ -296,7 +297,7 @@ final class Editor {
                 return
             }
             if pendingUpdate { pendingUpdate = false }
-            if data != bytes || force {
+            if data != bytes || force || syncProblem != nil {
                 let updated = try JSONDecoder().decode(Project.self, from: data)
                 guard updated.name == name, updated.format == "video-edit-draft", updated.schemaVersion == 1,
                       updated.sequence.fps == 30, updated.sequence.width > 0, updated.sequence.height > 0
@@ -313,7 +314,7 @@ final class Editor {
                         throw Problem("Invalid clip: \(row.id)")
                     }
                 }
-                if data != bytes || preview == nil && !loading {
+                if data != bytes || !canReusePreview {
                     apply(updated)
                 } else if force {
                     preview?.mix(updated)
@@ -349,7 +350,7 @@ final class Editor {
         if selected == nil {
             selection = updated.sequence.audio.first?.id ?? updated.sequence.clips.first?.id
         }
-        if let previous, loading || preview != nil, updated.sameTiming(as: previous) {
+        if let previous, canReusePreview, updated.sameTiming(as: previous) {
             preview?.mix(updated)
             return
         }
@@ -476,12 +477,15 @@ final class Editor {
             guard let selected else { return "Select a clip on the timeline first." }
             if action == .remove { return nil }
             if selected.length == 1 { return "This clip is one frame long. Extend it or select a longer clip." }
+            if selected.startFrame >= sequence.length {
+                return "This audio starts at or beyond the video end. Move it earlier or extend the video."
+            }
             return canCut ? nil : "Move the playhead inside the selected clip, away from its edges."
         case .play, .previousFrame, .nextFrame, .previousSecond, .nextSecond:
             if sequence.length == 0 { return "Add a clip to the timeline first." }
             if loading { return "Preview is loading. Try again when it’s ready." }
-            if preview == nil || player.currentItem?.status == .failed {
-                let detail = previewProblem ?? player.currentItem?.error?.localizedDescription ?? "Preview unavailable."
+            if !canReusePreview {
+                let detail = previewProblem ?? preview?.item.error?.localizedDescription ?? "Preview unavailable."
                 return "\(detail) Check the source media and reopen the project."
             }
             if !playing && (action == .previousFrame || action == .previousSecond) && frame == 0 {

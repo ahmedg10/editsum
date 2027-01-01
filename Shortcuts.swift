@@ -32,14 +32,16 @@ enum EditorAction: String, CaseIterable, Codable {
 
 struct KeyChord: Hashable, Codable, CustomStringConvertible {
     private static let modifiers: NSEvent.ModifierFlags = [.control, .option, .shift, .command]
-    private static let names = [" ": "Space", "\u{7f}": "Delete", "\u{f700}": "↑",
-                                "\u{f701}": "↓", "\u{f702}": "←", "\u{f703}": "→"]
+    private static let functionKeys = ["\u{7f}": "Delete", "\u{f700}": "↑", "\u{f701}": "↓",
+                                       "\u{f702}": "←", "\u{f703}": "→"]
     private let key: String
     private let flags: UInt
 
     init(_ key: String, _ modifiers: NSEvent.ModifierFlags = []) {
         self.key = key
-        flags = modifiers.intersection(Self.modifiers).rawValue
+        // AppKit supplies Fn for arrow keys and Forward Delete even without a separate modifier.
+        let mask = Self.functionKeys[key] == nil ? Self.modifiers.union(.function) : Self.modifiers
+        flags = modifiers.intersection(mask).rawValue
     }
 
     init?(_ event: NSEvent) {
@@ -58,12 +60,15 @@ struct KeyChord: Hashable, Codable, CustomStringConvertible {
         if modifiers.contains(.option) { label += "⌥" }
         if modifiers.contains(.shift) { label += "⇧" }
         if modifiers.contains(.command) { label += "⌘" }
-        return label + (Self.names[key] ?? key.uppercased())
+        return label + (key == " " ? "Space" : Self.functionKeys[key] ?? key.uppercased())
     }
 
     func validate() throws {
+        if flags & NSEvent.ModifierFlags.function.rawValue != 0 {
+            throw Problem("Fn and function keys aren’t supported. Choose another combination.")
+        }
         guard key == key.lowercased(), flags & ~Self.modifiers.rawValue == 0,
-              Self.names[key] != nil || (key.utf8.count == 1 && key >= "!" && key <= "~") else {
+              Self.functionKeys[key] != nil || (key.utf8.count == 1 && key >= " " && key <= "~") else {
             throw Problem("Unsupported key. Use A–Z, a number, punctuation, an arrow, Space or Delete.")
         }
         let reserved = ["⌘,", "⌘.", "⌘Q", "⌘W", "⌘H", "⌘M", "⌘`", "⌘Space", "⌘A", "⌘C", "⌘V",

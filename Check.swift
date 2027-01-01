@@ -56,7 +56,7 @@ struct Check {
         editor.modal = .shortcuts
         var draft = ShortcutDraft(keys: editor.shortcuts, recording: .split)
         for (event, reason) in [(key("q"), "Trim start"), (key("q", .command), "reserved"),
-                                (key(",", .command), "reserved"), (key("\t"), "A–Z")] {
+                                (key(",", .command), "reserved"), (key("\t"), "A–Z"), (key("k", .function), "Fn")] {
             draft.record(event)
             precondition(draft.warning?.contains(reason) == true && draft.recording == .split && draft.keys == editor.shortcuts)
         }
@@ -221,10 +221,6 @@ struct Check {
         blocked("q", because: "Wait")
         editor.busy = ""
         precondition(editor.shortcutNotice == nil)
-        editor.syncProblem = "Sync paused: Missing media: Music"
-        blocked("q", because: "Missing media: Music")
-        editor.syncProblem = nil
-        precondition(editor.shortcutNotice == nil)
         editor.modal = .title
         precondition(!press(" ") && !press("w"))
         editor.modal = nil
@@ -234,7 +230,7 @@ struct Check {
             precondition(!editor.handleShortcut(key("K", [.shift, .command]), firstResponder: responder))
             precondition(!editor.handleShortcut(key("\u{F703}"), firstResponder: responder))
         }
-        precondition(!press("q", .command) && !press("K", .shift) && !press("b", .command))
+        precondition(!press("q", .function) && !press("q", .command) && !press("K", .shift) && !press("b", .command))
         precondition(press("\u{7f}", repeating: true) && press("q", repeating: true))
         precondition(editor.busy.isEmpty && editor.frame == 18 && editor.shortcutNotice == nil)
         let unchanged = try JSONDecoder().decode(Project.self, from: await command(["show"]))
@@ -300,6 +296,17 @@ struct Check {
         try await waitForEdit()
         let imported = try JSONDecoder().decode(Project.self, from: await command(["show"]))
         precondition(imported.name == name && imported.cuts.first?.frames == 30 && imported.revision == 1)
+        let media = try imported.file(imported.cuts[0].file)
+        let held = media.appendingPathExtension("held")
+        try FileManager.default.moveItem(at: media, to: held)
+        editor.refresh(force: true)
+        blocked("e", .command, because: "Missing media: blue")
+        editor.refresh()
+        try FileManager.default.moveItem(at: held, to: media)
+        precondition(editor.shortcutNotice?.contains("Missing media: blue") == true && !editor.readyForCommand)
+        editor.refresh()
+        precondition(editor.shortcutNotice == nil && editor.readyForCommand && editor.project?.revision == imported.revision)
+        print("Sync stayed paused across unchanged project reads until the missing media returned.")
         editor.run(["import", name, try shortSound().path, "--rev", "1", "--actor", "Editor"], "Importing")
         try await waitForEdit()
         guard let sound = editor.project?.cuts.last, sound.audioOnly else { throw Problem("Missing short sound") }
@@ -315,6 +322,30 @@ struct Check {
         _ = try await playbackTime(after: 0.05)
         editor.pause()
         print("Replayed a 0.42-second audio-only timeline ending between frame boundaries.")
+
+        let failed = AVPlayerItem(url: held)
+        editor.preview = Preview(item: failed, sound: [:])
+        editor.player.replaceCurrentItem(with: failed)
+        for _ in 0..<200 where failed.status == .unknown { try await Task.sleep(for: .milliseconds(25)) }
+        editor.tick()
+        precondition(failed.status == .failed && editor.problem != nil)
+        editor.problem = nil
+        blocked(" ", because: "reopen")
+        editor.run(["select", name], "Opening")
+        try await waitForEdit()
+        precondition(editor.preview?.item !== failed && editor.shortcutNotice == nil && press(" "))
+        _ = try await playbackTime(after: 0.05)
+        editor.pause()
+        print("Reopening the same project rebuilt a failed player item and restored playback.")
+
+        guard let audio = editor.selected else { throw Problem("Expected the short sound.") }
+        editor.edit("add", ["source": imported.cuts[0].id])
+        try await waitForEdit()
+        editor.edit("move", ["id": audio.id, "start": 30])
+        try await waitForEdit()
+        editor.seek(30)
+        precondition(editor.selected?.startFrame == editor.frame && editor.frame == editor.project?.sequence.length)
+        blocked("b", .command, because: "Move it earlier")
 
         // Process decomposes accented arguments on macOS. Cover the CLI's precomposed spelling too.
         precondition(["Été", "Zebra", "mix"].sorted(by: Project.namePrecedes) == ["mix", "Zebra", "Été"])
